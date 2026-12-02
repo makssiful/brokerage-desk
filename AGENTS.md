@@ -66,3 +66,16 @@ src/
 - **NetCHB CSV Columns**: Edit `exportNetChbCsv()` in `src/domain/parsers.ts` to match a firm's exact Descartes NetCHB import profile order/header names.
 - **MPF / HMF Constants**: Update `MPF_RATE`, `MPF_MIN`, `MPF_MAX`, and `HMF_RATE` in `src/domain/tariffs.ts` whenever CBP publishes annual fiscal-year fee adjustments.
 - **Tariff & PGA Flags**: Extend `FLAG_DEFINITIONS` in `src/domain/tariffs.ts` and `parseTariffFlags()` in `src/domain/parsers.ts`.
+
+## High-Level "Grill Me" Protocol (Before Branching or Major Upgrades)
+
+When someone asks to extend, branch, or customize this app with an open-ended goal, **interview them one question at a time** (offering a recommended default) before writing code, covering only the unresolved dimensions below:
+
+1. **Users & Persistence**: Is this still a single-broker local tool (IndexedDB), or do you now need multi-user sync, login, and role-based permissions via a new `BrokerageRepository` backend (e.g., Supabase, Postgres, or FastAPI)?
+2. **Exact NetCHB Handoff Format**: Does your firm use the default ABI-aligned CSV columns in `exportNetChbCsv()`, a custom NetCHB CSV import profile (exact column order/headers), or NetCHB XML/EDI?
+3. **Document Intake**: Are entry lines coming from Excel/CSV paste, or do you need PDF/OCR parsing for commercial invoices, packing lists, mill test certificates, or CBP Form 7501s?
+4. **Tariff & Compliance Scope**: Do you want human-verified precedent + flags, or automated Chapter 99 tariff stacking (Sec 301, Sec 232 steel/aluminum/derivatives, IEEPA/reciprocal, AD/CVD case rates) and scheduled USITC revision drift checks?
+5. **PGA & Bond Workflow**: Which specific PGA message sets (FDA, APHIS/Lacey Act, EPA/TSCA, NHTSA, FCC, CPSC) or bond/POA renewal workflows cause the most desk friction today?
+6. **Billing & Accounting Integration**: Is the built-in entry fee estimator sufficient, or do you need invoice export into QuickBooks, Xero, or a brokerage billing system?
+7. **Deployment & Data Boundary**: Where will this run (local dev, private internal host, or GitHub Pages), and what constraints apply to handling real EINs, POAs, and commercial invoices?
+
