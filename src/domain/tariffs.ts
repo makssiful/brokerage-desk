@@ -1,3 +1,4 @@
+import { resolveCbpFeeSchedule, type ResolvedCbpFeeSchedule } from "./cbpFees";
 import type { Account, EntryLine, EntryWorksheet, FeeRules, Importer } from "./types";
 
 export interface FlagDefinition {
@@ -215,7 +216,7 @@ export function isGenericDescription(desc: string): boolean {
   return GENERIC_DESC_TERMS.has(cleaned);
 }
 
-/** Parse percentage duty rate string (e.g. "2.5%", "Free", "6.8%") into numeric percent */
+/** Parse percentage duty rate string (e.g. "2.5%", "Free", "2.5¢/kg + 4.2%") into numeric ad valorem percent */
 export function parseAdValoremRatePct(rateStr: string): number {
   const s = (rateStr || "").trim().toLowerCase();
   if (!s || s === "free" || s === "0") return 0;
@@ -226,6 +227,84 @@ export function parseAdValoremRatePct(rateStr: string): number {
   return 0;
 }
 
+export interface LineDutyDetail {
+  baseDuty: number;
+  additionalDuty: number;
+  adValoremComponent: number;
+  specificComponent: number;
+  warning?: string;
+}
+
+/**
+ * Evaluates ad valorem ("6.8%"), specific ("2.5¢/kg", "$0.30/NO", "14¢/doz"),
+ * and compound ("2.5¢/kg + 4.2%") CBP statutory duty strings plus Ch. 99 additional %.
+ */
+export function calculateLineDuty(line: EntryLine): LineDutyDetail {
+  const val = Math.max(0, Number(line.enteredValue) || 0);
+  const raw = (line.dutyRate || "").trim();
+  const lower = raw.toLowerCase();
+  const addPct = Math.max(0, Number(line.additionalDutyPct) || 0);
+  const additionalDuty = val * (addPct / 100);
+
+  if (!raw || lower === "free" || lower === "0" || lower === "0%") {
+    return { baseDuty: 0, additionalDuty, adValoremComponent: 0, specificComponent: 0 };
+  }
+
+  let adValoremComponent = 0;
+  let specificComponent = 0;
+  let matchedAny = false;
+  let warning: string | undefined;
+
+  const pctMatch = lower.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (pctMatch) {
+    adValoremComponent = val * (Number(pctMatch[1]) / 100);
+    matchedAny = true;
+  } else if (/^\d+(?:\.\d+)?$/.test(lower)) {
+    adValoremComponent = val * (Number(lower) / 100);
+    matchedAny = true;
+  }
+
+  // Match specific rates such as "2.5¢/kg", "2.5 cents/kg", "$0.30/no.", "$1.20/liter"
+  const specificRegex = /(?:(\$|usd\s*)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:¢|cents?))\s*(?:\/|per\s+)([a-z0-9.]+)/gi;
+  for (const m of raw.matchAll(specificRegex)) {
+    matchedAny = true;
+    const isDollars = Boolean(m[1]);
+    const amountPerUnit = isDollars ? Number(m[2]) : Number(m[3]) / 100;
+    const unitToken = (m[4] || "").replace(/\./g, "").toUpperCase();
+
+    let qty = 0;
+    if (unitToken === "KG" || unitToken === "KGS" || unitToken === "KILOGRAM") {
+      if (line.uom1.toUpperCase() === "KG" && line.quantity1 > 0) qty = line.quantity1;
+      else if (line.uom2.toUpperCase() === "KG" && line.quantity2 > 0) qty = line.quantity2;
+      else if (line.grossWeightKg > 0) qty = line.grossWeightKg;
+    } else if (unitToken === line.uom1.toUpperCase() && line.quantity1 > 0) {
+      qty = line.quantity1;
+    } else if (unitToken === line.uom2.toUpperCase() && line.quantity2 > 0) {
+      qty = line.quantity2;
+    } else if (line.quantity1 > 0) {
+      qty = line.quantity1;
+    }
+
+    if (qty > 0) {
+      specificComponent += amountPerUnit * qty;
+    } else {
+      warning = `Specific duty "${raw}" needs Qty/Weight (${unitToken}) to compute.`;
+    }
+  }
+
+  if (!matchedAny) {
+    warning = `Could not auto-calculate complex duty rate "${raw}" — verify in NetCHB.`;
+  }
+
+  return {
+    baseDuty: adValoremComponent + specificComponent,
+    additionalDuty,
+    adValoremComponent,
+    specificComponent,
+    warning,
+  };
+}
+
 export interface DutyEstimate {
   totalEnteredValue: number;
   baseDuty: number;
@@ -234,38 +313,50 @@ export interface DutyEstimate {
   hmf: number;
   totalCbpEstimated: number;
   isFormalEntry: boolean;
+  schedule: ResolvedCbpFeeSchedule;
+  dutyWarnings: Array<{ lineNo: number; message: string }>;
 }
 
-/**
- * CBP FY2026 Merchandise Processing Fee (MPF) & Harbor Maintenance Fee (HMF) rules:
- * - Formal entry (> $2,500): 0.3464% ad valorem, min $32.71, max $634.62
- * - HMF (Ocean only): 0.125% ad valorem (no min/max)
- */
-export const MPF_RATE = 0.003464;
-export const MPF_MIN = 32.71;
-export const MPF_MAX = 634.62;
-export const HMF_RATE = 0.00125;
+// Re-export active default CBP constants for backwards compatibility / reference
+const ACTIVE_DEFAULT_SCHEDULE = resolveCbpFeeSchedule();
+export const MPF_RATE = ACTIVE_DEFAULT_SCHEDULE.mpfRate;
+export const MPF_MIN = ACTIVE_DEFAULT_SCHEDULE.mpfMin;
+export const MPF_MAX = ACTIVE_DEFAULT_SCHEDULE.mpfMax;
+export const HMF_RATE = ACTIVE_DEFAULT_SCHEDULE.hmfRate;
 
-export function estimateEntryDuties(worksheet: EntryWorksheet): DutyEstimate {
+export function estimateEntryDuties(
+  worksheet: EntryWorksheet,
+  feeSchedule?: ResolvedCbpFeeSchedule,
+): DutyEstimate {
+  const schedule = feeSchedule || resolveCbpFeeSchedule();
   let totalEnteredValue = 0;
   let baseDuty = 0;
   let additionalDuty = 0;
+  const dutyWarnings: Array<{ lineNo: number; message: string }> = [];
 
   for (const line of worksheet.lines) {
     const val = Math.max(0, Number(line.enteredValue) || 0);
     totalEnteredValue += val;
-    const basePct = parseAdValoremRatePct(line.dutyRate);
-    const addPct = Math.max(0, Number(line.additionalDutyPct) || 0);
-    baseDuty += val * (basePct / 100);
-    additionalDuty += val * (addPct / 100);
+    const calc = calculateLineDuty(line);
+    baseDuty += calc.baseDuty;
+    additionalDuty += calc.additionalDuty;
+    if (calc.warning) {
+      dutyWarnings.push({ lineNo: line.lineNo, message: calc.warning });
+    }
   }
 
-  const isFormalEntry = totalEnteredValue > 2500 || worksheet.entryType === "03";
+  const isFormalEntry =
+    worksheet.entryType !== "11" && (totalEnteredValue > 2500 || worksheet.entryType === "03");
+
   let mpf = 0;
-  if (totalEnteredValue > 0 && isFormalEntry) {
-    mpf = Math.min(MPF_MAX, Math.max(MPF_MIN, totalEnteredValue * MPF_RATE));
+  if (totalEnteredValue > 0) {
+    if (isFormalEntry) {
+      mpf = Math.min(schedule.mpfMax, Math.max(schedule.mpfMin, totalEnteredValue * schedule.mpfRate));
+    } else if (worksheet.entryType === "11" || totalEnteredValue <= 2500) {
+      mpf = schedule.informalAutomatedFee;
+    }
   }
-  const hmf = worksheet.transportMode === "OCEAN" ? totalEnteredValue * HMF_RATE : 0;
+  const hmf = worksheet.transportMode === "OCEAN" ? totalEnteredValue * schedule.hmfRate : 0;
 
   const round2 = (n: number) => Math.round(n * 100) / 100;
   const rVal = round2(totalEnteredValue);
@@ -282,6 +373,8 @@ export function estimateEntryDuties(worksheet: EntryWorksheet): DutyEstimate {
     hmf: rHmf,
     totalCbpEstimated: round2(rBase + rAdd + rMpf + rHmf),
     isFormalEntry,
+    schedule,
+    dutyWarnings,
   };
 }
 

@@ -1,3 +1,4 @@
+import type { CbpFeeOverride } from "../domain/cbpFees";
 import type { ImportPreview } from "../domain/parsers";
 import type {
   Account,
@@ -56,4 +57,7 @@ export interface BrokerageRepository {
 
   loadEntryDraft(): Promise<EntryWorksheet | null>;
   saveEntryDraft(draft: EntryWorksheet): Promise<void>;
+
+  loadCbpFeeOverride(): Promise<CbpFeeOverride | null>;
+  saveCbpFeeOverride(override: CbpFeeOverride | null, actor?: string): Promise<void>;
 }

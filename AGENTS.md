@@ -14,6 +14,7 @@ npm run dev           # Local dev server (http://localhost:5173)
 npm run typecheck     # Strict TypeScript check (tsc --noEmit)
 npm test              # Run unit & IndexedDB tests (vitest run)
 npm run build         # Type-check + production bundle to dist/
+npm run check:rates   # Check Federal Register & USITC APIs for MPF/HTS updates
 ```
 
 Always run `npm run typecheck`, `npm test`, and `npm run build` before committing or proposing changes.
@@ -64,7 +65,7 @@ src/
 ## Customizing for Specific NetCHB Profiles
 
 - **NetCHB CSV Columns**: Edit `exportNetChbCsv()` in `src/domain/parsers.ts` to match a firm's exact Descartes NetCHB import profile order/header names.
-- **MPF / HMF Constants**: Update `MPF_RATE`, `MPF_MIN`, `MPF_MAX`, and `HMF_RATE` in `src/domain/tariffs.ts` whenever CBP publishes annual fiscal-year fee adjustments.
+- **MPF / HMF Annual Updates**: Append new CBP fiscal-year caps (effective Oct 1) to `src/domain/cbpFees.json` — or let brokers apply an immediate local override in **Broker Tools → CBP MPF & HMF Schedule**. Run `npm run check:rates` (or rely on `.github/workflows/rate-watcher.yml` on the 1st of each month) to detect new Federal Register COBRA fee notices and USITC HTSUS releases.
 - **Tariff & PGA Flags**: Extend `FLAG_DEFINITIONS` in `src/domain/tariffs.ts` and `parseTariffFlags()` in `src/domain/parsers.ts`.
 
 ## High-Level "Grill Me" Protocol (Before Branching or Major Upgrades)

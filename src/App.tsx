@@ -18,6 +18,7 @@ import { LookupView } from "./components/LookupView";
 import { RecordModal, type ModalState } from "./components/RecordModal";
 import { AccountsView, HtsReferenceView, ImportersView } from "./components/TablesViews";
 import { ToolsView } from "./components/ToolsView";
+import { resolveCbpFeeSchedule, type CbpFeeOverride } from "./domain/cbpFees";
 import { evaluateDateExpiry, formatHts, isFullHts10, normalizeHts } from "./domain/tariffs";
 import type {
   Account,
@@ -69,6 +70,7 @@ export function App() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [selectedImporterId, setSelectedImporterId] = useState("");
   const [worksheet, setWorksheet] = useState<EntryWorksheet>(createBlankWorksheet);
+  const [feeOverride, setFeeOverride] = useState<CbpFeeOverride | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
   const [deletePrompt, setDeletePrompt] = useState<DeletePrompt>(null);
   const [reassignAcctId, setReassignAcctId] = useState("");
@@ -120,8 +122,12 @@ export function App() {
       try {
         const { migratedFromV1 } = await defaultRepository.init();
         await refresh();
-        const draft = await defaultRepository.loadEntryDraft();
+        const [draft, savedOverride] = await Promise.all([
+          defaultRepository.loadEntryDraft(),
+          defaultRepository.loadCbpFeeOverride(),
+        ]);
         if (draft) setWorksheet(draft);
+        if (savedOverride) setFeeOverride(savedOverride);
         setReady(true);
         if (migratedFromV1) {
           notify("Automatically migrated existing Brokerage Desk v1 data with all links intact.");
@@ -137,8 +143,10 @@ export function App() {
     defaultRepository.saveEntryDraft(next).catch(() => {});
   }, []);
 
+  const feeSchedule = useMemo(() => resolveCbpFeeSchedule(new Date(), feeOverride), [feeOverride]);
+
   const hygieneCount = useMemo(() => {
-    let n = 0;
+    let n = feeSchedule.isStale ? 1 : 0;
     for (const imp of snapshot.importers) {
       const poaExp = evaluateDateExpiry(imp.poaExpiry);
       if (imp.poaStatus !== "ACTIVE" || poaExp.status === "EXPIRED" || poaExp.status === "EXPIRING_SOON") n++;
@@ -148,7 +156,7 @@ export function App() {
       if (!isFullHts10(h.htsCode)) n++;
     }
     return n;
-  }, [snapshot.importers, snapshot.hts]);
+  }, [snapshot.importers, snapshot.hts, feeSchedule.isStale]);
 
   const handleStartEntry = (imp: Importer, primaryAccount?: Account) => {
     const next: EntryWorksheet = {
@@ -411,6 +419,7 @@ export function App() {
                 accounts={snapshot.accounts}
                 importers={snapshot.importers}
                 hts={snapshot.hts}
+                feeSchedule={feeSchedule}
                 onSaveLineToPrecedent={handleSaveLineToPrecedent}
                 onNotify={notify}
               />
@@ -473,6 +482,23 @@ export function App() {
                 importers={snapshot.importers}
                 hts={snapshot.hts}
                 audit={snapshot.audit}
+                feeSchedule={feeSchedule}
+                onSaveFeeOverride={async (next) => {
+                  await defaultRepository.saveCbpFeeOverride(next);
+                  setFeeOverride(next);
+                  await refresh();
+                }}
+                onApplyUsitcDriftUpdate={async (record, live) => {
+                  await defaultRepository.saveHts({
+                    ...record,
+                    dutyRate: live.general || record.dutyRate,
+                    unit1: (live.units[0] || record.unit1).replace(".", "").toUpperCase(),
+                    unit2: (live.units[1] || record.unit2).replace(".", "").toUpperCase(),
+                    verifiedAt: new Date().toISOString().slice(0, 10),
+                  });
+                  await refresh();
+                  notify(`Updated ${record.htsCode} from live USITC (${live.general || "unchanged"}).`);
+                }}
                 onEditImporter={(i) => setModal({ kind: "importer", record: i })}
                 onEditHts={(h) => setModal({ kind: "hts", record: h })}
                 onSaveUsitcAsHts={(item) =>

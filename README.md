@@ -17,11 +17,12 @@ npm run build    # Type-check and build static production bundle to dist/
 - **NetCHB Entry Builder**:
   - Paste Commercial Invoices (Excel TSV or CSV) with automatic SKU/description matching against consignee HTS precedent.
   - Real-time NetCHB/ABI pre-checks (10-digit HTS format, generic description warnings, missing COO/MID/UOM, Ch. 99 Sec 301 & AD/CVD reminders).
-  - Live **CBP Duty, Additional Ch. 99 Duty, MPF & Ocean HMF** estimator + **Structured Brokerage Fee Calculator** (base entry, included + extra lines, ISF, PGA, disbursement %, messenger).
+  - Live **CBP Duty (ad valorem, specific ¢/kg / $/unit, and compound), Additional Ch. 99 Duty, Effective-Dated MPF (FY2025–FY2027) & Ocean HMF** estimator + **Structured Brokerage Fee Calculator**.
   - Auto-generated checkable **Pre-Entry Compliance & Billing Checklist**.
   - One-click **NetCHB ABI-aligned CSV export** and clipboard Desk Summary.
-- **Broker Tools & Compliance**:
-  - Live **USITC HTSUS Lookup** (`hts.usitc.gov/reststop`) with one-click save to HTS Reference or add to active Entry.
+- **Broker Tools & Rate Update Process**:
+  - Live **USITC HTSUS Lookup** (`hts.usitc.gov/reststop`) + **One-Click Saved Precedent Drift Audit** to flag retired 10-digit codes or changed duty rates/UOMs.
+  - **Effective-Dated CBP MPF/HMF Schedule** (`src/domain/cbpFees.json` with FY2025–FY2027 Federal Register citations, Oct 1 staleness alerts, and local UI override) + monthly GitHub Action watcher (`.github/workflows/rate-watcher.yml` / `npm run check:rates`).
   - Official **CBP Manufacturer ID (MID) Generator** (19 CFR Part 102 rules).
   - **Compliance & Data Hygiene Queue** (expired/expiring POAs & Bonds, unlinked consignees, incomplete HTS/COO rows).
   - **19 CFR Part 163 Audit Log** tracking all creates, edits, deletes, imports, and restores.

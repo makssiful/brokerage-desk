@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import type { ResolvedCbpFeeSchedule } from "../domain/cbpFees";
 import { exportNetChbCsv, parseInvoiceAndMatchPrecedent } from "../domain/parsers";
 import {
   buildPreEntryChecklist,
@@ -44,6 +45,7 @@ export function EntryBuilderView({
   accounts,
   importers,
   hts,
+  feeSchedule,
   onSaveLineToPrecedent,
   onNotify,
 }: {
@@ -52,6 +54,7 @@ export function EntryBuilderView({
   accounts: Account[];
   importers: Importer[];
   hts: HtsRecord[];
+  feeSchedule: ResolvedCbpFeeSchedule;
   onSaveLineToPrecedent: (line: EntryLine, importerId: string | null, netchbRefNo: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
@@ -78,7 +81,7 @@ export function EntryBuilderView({
     [hts, worksheet.importerId],
   );
 
-  const duties = useMemo(() => estimateEntryDuties(worksheet), [worksheet]);
+  const duties = useMemo(() => estimateEntryDuties(worksheet, feeSchedule), [worksheet, feeSchedule]);
   const billing = useMemo(
     () =>
       estimateBrokerageBilling(
@@ -394,6 +397,16 @@ export function EntryBuilderView({
         </div>
       )}
 
+      {/* Optional Stale CBP Fee Warning */}
+      {feeSchedule.isStale && feeSchedule.staleReason && (
+        <div className="banner warn">
+          <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+          <div>
+            <strong>CBP Fee Schedule Notice:</strong> {feeSchedule.staleReason}
+          </div>
+        </div>
+      )}
+
       {/* Live Metrics */}
       <div className="stat-row">
         <div className="stat-box">
@@ -405,14 +418,15 @@ export function EntryBuilderView({
           <div className="stat-val num">
             ${(duties.baseDuty + duties.additionalDuty).toLocaleString("en-US", { minimumFractionDigits: 2 })}
           </div>
+          <div className="hint">Supports %, ¢/kg, $/unit &amp; compound</div>
         </div>
         <div className="stat-box">
           <div className="stat-label">MPF + HMF</div>
           <div className="stat-val num">
             ${(duties.mpf + duties.hmf).toLocaleString("en-US", { minimumFractionDigits: 2 })}
           </div>
-          <div className="hint">
-            MPF ${duties.mpf.toFixed(2)} · HMF ${duties.hmf.toFixed(2)}
+          <div className="hint" title={feeSchedule.citation}>
+            MPF ${duties.mpf.toFixed(2)} · HMF ${duties.hmf.toFixed(2)} ({feeSchedule.isCustomOverride ? "Custom" : `FY${feeSchedule.fiscalYear}`})
           </div>
         </div>
         <div className="stat-box">
@@ -420,6 +434,7 @@ export function EntryBuilderView({
           <div className="stat-val num" style={{ color: "var(--accent)" }}>
             ${duties.totalCbpEstimated.toLocaleString("en-US", { minimumFractionDigits: 2 })}
           </div>
+          <div className="hint">{feeSchedule.citation}</div>
         </div>
         <div className="stat-box">
           <div className="stat-label">Est. Brokerage Fees</div>
@@ -501,6 +516,7 @@ export function EntryBuilderView({
               <tbody>
                 {worksheet.lines.map((l) => {
                   const lineIssues = issues.filter((i) => i.lineNo === l.lineNo);
+                  const dutyWarns = duties.dutyWarnings.filter((w) => w.lineNo === l.lineNo);
                   return (
                     <tr key={l.id}>
                       <td className="mono">{l.lineNo}</td>
@@ -542,17 +558,22 @@ export function EntryBuilderView({
                           onChange={(e) => updateLine(l.id, { description: e.target.value })}
                           placeholder="Specific commercial description"
                         />
-                        {lineIssues.length > 0 && (
+                        {(lineIssues.length > 0 || dutyWarns.length > 0) && (
                           <div style={{ marginTop: 4 }}>
                             {lineIssues.map((iss, i) => (
                               <div
-                                key={i}
+                                key={`iss-${i}`}
                                 style={{
                                   fontSize: 11,
                                   color: iss.severity === "error" ? "var(--bad)" : "var(--warn)",
                                 }}
                               >
                                 • {iss.message}
+                              </div>
+                            ))}
+                            {dutyWarns.map((w, i) => (
+                              <div key={`dw-${i}`} style={{ fontSize: 11, color: "var(--warn)" }}>
+                                • {w.message}
                               </div>
                             ))}
                           </div>

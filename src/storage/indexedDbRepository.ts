@@ -1,3 +1,4 @@
+import type { CbpFeeOverride } from "../domain/cbpFees";
 import { normalizeBackupPayload, type ImportPreview } from "../domain/parsers";
 import { formatHts, normalizeHts } from "../domain/tariffs";
 import {
@@ -574,6 +575,33 @@ export class IndexedDbRepository implements BrokerageRepository {
     const tx = db.transaction(STORES.meta, "readwrite");
     tx.objectStore(STORES.meta).put({ key: "entry_draft", value: draft });
     await txComplete(tx);
+  }
+
+  async loadCbpFeeOverride(): Promise<CbpFeeOverride | null> {
+    const db = this.requireDb();
+    const tx = db.transaction(STORES.meta, "readonly");
+    const rec = await reqToPromise(tx.objectStore(STORES.meta).get("cbp_fee_override"));
+    return rec?.value || null;
+  }
+
+  async saveCbpFeeOverride(override: CbpFeeOverride | null, actor = "Local Broker"): Promise<void> {
+    const db = this.requireDb();
+    const tx = db.transaction(STORES.meta, "readwrite");
+    if (override) {
+      tx.objectStore(STORES.meta).put({ key: "cbp_fee_override", value: override });
+    } else {
+      tx.objectStore(STORES.meta).delete("cbp_fee_override");
+    }
+    await txComplete(tx);
+    await this.logAudit(
+      "UPDATE",
+      "system",
+      "cbp_fees",
+      override
+        ? `Saved custom CBP fee override (MPF $${override.mpfMin}–$${override.mpfMax}, HMF ${(override.hmfRate * 100).toFixed(3)}%)`
+        : "Reset CBP MPF/HMF schedule to built-in effective FY table",
+      actor,
+    );
   }
 
   close(): void {

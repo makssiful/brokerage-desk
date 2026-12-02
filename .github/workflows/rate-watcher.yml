@@ -1,0 +1,53 @@
+name: Watch CBP MPF/HMF & USITC HTS Releases
+
+on:
+  schedule:
+    # 1st of every month at 13:00 UTC (catches CBP July/Oct COBRA notices & USITC HTS revisions)
+    - cron: "0 13 1 * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  check-rates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check Federal Register & USITC APIs
+        id: check
+        run: node scripts/check-cbp-usitc-updates.mjs
+      - name: Open or update rate-update issue
+        if: steps.check.outputs.has_updates == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = process.env.REPORT;
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: "open",
+              labels: "rate-update",
+            });
+            if (issues.data.length > 0) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: issues.data[0].number,
+                body,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: "CBP MPF/HMF or USITC HTSUS Update Available",
+                body,
+                labels: ["rate-update"],
+              });
+            }
+        env:
+          REPORT: ${{ steps.check.outputs.report }}

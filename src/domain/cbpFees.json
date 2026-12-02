@@ -1,0 +1,48 @@
+{
+  "lastReviewed": "2026-12-02",
+  "usitcRelease": {
+    "name": "2026HTSRev",
+    "checkedAt": "2026-12-02"
+  },
+  "schedules": [
+    {
+      "fiscalYear": 2025,
+      "effectiveFrom": "2024-10-01",
+      "effectiveTo": "2025-09-30",
+      "mpfRate": 0.003464,
+      "mpfMin": 32.71,
+      "mpfMax": 634.62,
+      "informalAutomatedFee": 2.62,
+      "manualSurcharge": 3.93,
+      "hmfRate": 0.00125,
+      "citation": "CBP Decision 24-12 · 89 FR 59157",
+      "sourceUrl": "https://www.federalregister.gov/d/2024-16107"
+    },
+    {
+      "fiscalYear": 2026,
+      "effectiveFrom": "2025-10-01",
+      "effectiveTo": "2026-09-30",
+      "mpfRate": 0.003464,
+      "mpfMin": 33.58,
+      "mpfMax": 651.5,
+      "informalAutomatedFee": 2.69,
+      "manualSurcharge": 4.03,
+      "hmfRate": 0.00125,
+      "citation": "CBP Decision 25-10 · 90 FR 34665",
+      "sourceUrl": "https://www.federalregister.gov/documents/search?conditions%5Bterm%5D=90+FR+34665"
+    },
+    {
+      "fiscalYear": 2027,
+      "effectiveFrom": "2026-10-01",
+      "effectiveTo": "2027-09-30",
+      "mpfRate": 0.003464,
+      "mpfMin": 34.58,
+      "mpfMax": 670.86,
+      "informalAutomatedFee": 2.77,
+      "manualSurcharge": 4.15,
+      "hmfRate": 0.00125,
+      "citation": "CBP Decision 26-14 · 91 FR 48398",
+      "sourceUrl": "https://www.federalregister.gov/documents/search?conditions%5Bterm%5D=91+FR+48398"
+    }
+  ]
+}
