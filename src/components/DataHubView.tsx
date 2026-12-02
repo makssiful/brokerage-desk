@@ -1,0 +1,299 @@
+import { Database, Download, FileUp, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import {
+  previewImport,
+  type DuplicateStrategy,
+  type ImportPreview,
+  type ImportTarget,
+} from "../domain/parsers";
+import type {
+  Account,
+  AuditEntry,
+  BackupPayloadV1,
+  BackupPayloadV2,
+  HtsRecord,
+  Importer,
+} from "../domain/types";
+import type { RestoreMode } from "../storage/repository";
+
+export function DataHubView({
+  accounts,
+  importers,
+  hts,
+  audit,
+  onCommitImport,
+  onRestoreBackup,
+  onSeedDemo,
+  onWipeAll,
+  onNotify,
+}: {
+  accounts: Account[];
+  importers: Importer[];
+  hts: HtsRecord[];
+  audit: AuditEntry[];
+  onCommitImport: (preview: ImportPreview) => Promise<{ created: number; updated: number }>;
+  onRestoreBackup: (
+    payload: BackupPayloadV2 | BackupPayloadV1,
+    mode: RestoreMode,
+  ) => Promise<{ accounts: number; importers: number; hts: number; sourceVersion: number }>;
+  onSeedDemo: () => Promise<void>;
+  onWipeAll: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}) {
+  const [target, setTarget] = useState<ImportTarget>("accounts");
+  const [rawText, setRawText] = useState("");
+  const [multiHts, setMultiHts] = useState(true);
+  const [dupStrategy, setDupStrategy] = useState<DuplicateStrategy>("upsert");
+  const [restoreMode, setRestoreMode] = useState<RestoreMode>("merge");
+  const [importing, setImporting] = useState(false);
+
+  const csvFileRef = useRef<HTMLInputElement>(null);
+  const jsonFileRef = useRef<HTMLInputElement>(null);
+
+  const preview = useMemo<ImportPreview | null>(() => {
+    if (!rawText.trim()) return null;
+    return previewImport(
+      rawText,
+      target,
+      { accounts, importers, hts },
+      { multiHtsColumns: multiHts, duplicateStrategy: dupStrategy },
+    );
+  }, [rawText, target, accounts, importers, hts, multiHts, dupStrategy]);
+
+  const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setRawText(text);
+    e.target.value = "";
+  };
+
+  const handleCommit = async () => {
+    if (!preview || preview.error) return;
+    setImporting(true);
+    try {
+      const res = await onCommitImport(preview);
+      setRawText("");
+      onNotify(`Imported ${target}: ${res.created} created, ${res.updated} updated.`);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleExportJson = () => {
+    const payload: BackupPayloadV2 = {
+      _meta: { app: "brokerage_desk", version: 2, exported: new Date().toISOString() },
+      accounts,
+      importers,
+      hts,
+      audit,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `brokerage-desk-v2-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify("Exported full v2 JSON backup with UUID relationships.");
+  };
+
+  const handleJsonUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = await onRestoreBackup(parsed, restoreMode);
+      onNotify(
+        `Restored v${res.sourceVersion} backup (${restoreMode}): ${res.accounts} accounts, ${res.importers} importers, ${res.hts} HTS lines.`,
+      );
+    } catch (err) {
+      onNotify(`Restore failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      e.target.value = "";
+    }
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      {/* Unified Smart Import (Excel Paste + CSV Upload + Dry-Run Preview) */}
+      <div className="card">
+        <div className="card-header">
+          <h3>Smart Import — Paste from Excel (TSV) or Upload CSV with Dry-Run Preview</h3>
+          <div>
+            <input
+              ref={csvFileRef}
+              type="file"
+              accept=".csv,.tsv,text/csv,text/tab-separated-values"
+              style={{ display: "none" }}
+              onChange={handleCsvUpload}
+            />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => csvFileRef.current?.click()}>
+              <FileUp size={14} /> Load CSV / TSV File
+            </button>
+          </div>
+        </div>
+        <p className="hint" style={{ marginTop: 0 }}>
+          Auto-detects tabs (Excel copy/paste) or commas (CSV), preserves multi-line quoted cells, prevents column
+          collisions, and previews every create/update before touching your database.
+        </p>
+
+        <div className="toolbar">
+          <select
+            className="input"
+            style={{ maxWidth: 280 }}
+            value={target}
+            onChange={(e) => setTarget(e.target.value as ImportTarget)}
+          >
+            <option value="accounts">Target: ACCOUNTS (Forwarders / Direct)</option>
+            <option value="importers">Target: POA IMPORTERS (Consignees)</option>
+            <option value="hts">Target: HTS CLASSIFICATION PRECEDENT</option>
+          </select>
+
+          <select
+            className="input"
+            style={{ maxWidth: 270 }}
+            value={dupStrategy}
+            onChange={(e) => setDupStrategy(e.target.value as DuplicateStrategy)}
+          >
+            <option value="upsert">Duplicates: Update existing (Upsert)</option>
+            <option value="skip">Duplicates: Skip existing rows</option>
+          </select>
+
+          {target === "hts" && (
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+              <input type="checkbox" checked={multiHts} onChange={(e) => setMultiHts(e.target.checked)} />
+              One row per HTS column (uncheck to keep richest 10-digit code)
+            </label>
+          )}
+        </div>
+
+        <textarea
+          className="input mono"
+          style={{ minHeight: 135 }}
+          value={rawText}
+          onChange={(e) => setRawText(e.target.value)}
+          placeholder="Paste cells from Excel (Ctrl+V) or click Load CSV / TSV File above… Header row required."
+        />
+
+        {preview && (
+          <div style={{ marginTop: 12 }}>
+            {preview.error ? (
+              <div className="banner bad">
+                <div>
+                  <strong>{preview.error}</strong>
+                  {preview.headers.length > 0 && (
+                    <div className="hint mono" style={{ marginTop: 4 }}>
+                      Headers seen: {preview.headers.slice(0, 14).join(" | ")}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="banner info">
+                <div style={{ width: "100%" }}>
+                  <strong>
+                    Dry-Run Preview: {preview.createCount} to create · {preview.updateCount} to update ·{" "}
+                    {preview.skipCount} skipped
+                  </strong>
+                  <div className="hint" style={{ marginTop: 4 }}>
+                    Matched fields: <code className="mono">{preview.matchedFields.join(", ") || "none"}</code>
+                  </div>
+                  {preview.warnings.length > 0 && (
+                    <div className="hint" style={{ marginTop: 4, color: "var(--warn)" }}>
+                      {preview.warnings.slice(0, 5).join(" · ")}
+                      {preview.warnings.length > 5 ? ` (+${preview.warnings.length - 5} more)` : ""}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="toolbar" style={{ marginTop: 10, marginBottom: 0 }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!preview || Boolean(preview.error) || importing || preview.createCount + preview.updateCount === 0}
+            onClick={handleCommit}
+          >
+            {importing ? "Importing…" : `Commit Import (${(preview?.createCount || 0) + (preview?.updateCount || 0)} rows)`}
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => setRawText("")} disabled={!rawText}>
+            Clear
+          </button>
+        </div>
+      </div>
+
+      {/* Backup, Restore & Workspace Management */}
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-header">
+            <h3>
+              <Database size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
+              Backup &amp; Restore (v1 &amp; v2 Compatible)
+            </h3>
+          </div>
+          <p className="hint" style={{ marginTop: 0 }}>
+            All records use immutable UUIDs so backups preserve 100% of Account ↔ Consignee ↔ HTS links.
+            Legacy Brokerage Desk v1 JSON exports are automatically remapped cleanly on restore.
+          </p>
+          <div className="toolbar" style={{ marginBottom: 10 }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+              <input
+                type="radio"
+                name="restoreMode"
+                checked={restoreMode === "merge"}
+                onChange={() => setRestoreMode("merge")}
+              />
+              Merge with existing data
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+              <input
+                type="radio"
+                name="restoreMode"
+                checked={restoreMode === "replace"}
+                onChange={() => setRestoreMode("replace")}
+              />
+              Replace all local data
+            </label>
+          </div>
+          <div className="toolbar" style={{ marginBottom: 0 }}>
+            <button type="button" className="btn btn-primary" onClick={handleExportJson}>
+              <Download size={14} /> Export JSON Backup
+            </button>
+            <input
+              ref={jsonFileRef}
+              type="file"
+              accept=".json,application/json"
+              style={{ display: "none" }}
+              onChange={handleJsonUpload}
+            />
+            <button type="button" className="btn btn-ghost" onClick={() => jsonFileRef.current?.click()}>
+              <RotateCcw size={14} /> Restore JSON
+            </button>
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <h3>Demo Dataset &amp; Reset</h3>
+          </div>
+          <p className="hint" style={{ marginTop: 0 }}>
+            Loads 2 accounts (with structured fee schedules), 3 POA importers (including an expiring POA / STB alert),
+            and 4 rich HTS precedent lines (Sec 232, Sec 301, Lacey Act, MID, Ch. 99).
+          </p>
+          <div className="toolbar" style={{ marginBottom: 0 }}>
+            <button type="button" className="btn btn-ghost" onClick={onSeedDemo}>
+              <Sparkles size={14} /> Load Demo Dataset
+            </button>
+            <button type="button" className="btn btn-danger" onClick={onWipeAll}>
+              <Trash2 size={14} /> Wipe Everything
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

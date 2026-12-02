@@ -1,0 +1,68 @@
+# AGENTS.md — Brokerage Desk v2 (NetCHB Customs Helper)
+
+This repository is a local-first **US customs brokerage desk workstation** built specifically for **Descartes NetCHB** workflows. It runs in the browser for a single broker today (IndexedDB) and is architected behind a swappable storage interface so it can scale to a multi-user backend without rewriting UI or domain logic.
+
+## Stack & Commands
+
+- **Runtime**: React 19 + TypeScript 5 + Vite 6 (`base: "./"` for GitHub Pages compatibility)
+- **Tests**: Vitest + `fake-indexeddb`
+- **Icons**: `lucide-react`
+
+```bash
+npm install           # Install dependencies
+npm run dev           # Local dev server (http://localhost:5173)
+npm run typecheck     # Strict TypeScript check (tsc --noEmit)
+npm test              # Run unit & IndexedDB tests (vitest run)
+npm run build         # Type-check + production bundle to dist/
+```
+
+Always run `npm run typecheck`, `npm test`, and `npm run build` before committing or proposing changes.
+
+## Architecture
+
+```text
+src/
+├── domain/                  # Pure TypeScript business logic (zero React/DOM deps)
+│   ├── types.ts             # Canonical v2 UUID models + legacy v1 backup types
+│   ├── tariffs.ts           # Flag definitions, HTS formatting, EIN/description validation,
+│   │                        # CBP duty/MPF/HMF estimator, brokerage fee math, checklist builder
+│   ├── mid.ts               # 19 CFR Part 102 CBP Manufacturer ID (MID) generator
+│   ├── parsers.ts           # RFC-4180 CSV & multi-line Excel TSV parser, non-colliding
+│   │                        # header mapping, dry-run import preview, commercial invoice
+│   │                        # precedent matcher, NetCHB CSV export, v1->v2 backup normalizer
+│   ├── usitc.ts             # Official USITC HTSUS REST API client (hts.usitc.gov/reststop)
+│   ├── tariffs.test.ts      # Unit tests for MID, duty/MPF/HMF, fees, validators
+│   └── parsers.test.ts      # Unit tests for TSV/CSV, header mapping, invoice match, v1 restore
+├── storage/                 # Persistence boundary (swap adapter here to scale to cloud)
+│   ├── repository.ts        # BrokerageRepository interface
+│   ├── indexedDbRepository.ts # IndexedDB v2 adapter + auto v1 migration + audit log
+│   ├── indexedDbRepository.test.ts # Repository CRUD, relational delete cleanup, v1 restore tests
+│   └── seed.ts              # Demo dataset (2 accounts, 3 POA importers, 4 HTS lines)
+├── components/              # Focused React UI views
+│   ├── LookupView.tsx       # Searchable consignee dossier, combined alerts, precedent table
+│   ├── EntryBuilderView.tsx # NetCHB Entry Worksheet, invoice paste matcher, live duty/fees, CSV export
+│   ├── ToolsView.tsx        # Live USITC HTS lookup, MID generator, hygiene queue, audit log
+│   ├── DataHubView.tsx      # Smart import with dry-run preview, v1/v2 JSON backup/restore
+│   ├── TablesViews.tsx      # Paginated Accounts, POA Importers, and HTS Reference tables + CSV export
+│   ├── RecordModal.tsx      # Create/edit modals (structured FeeRules, multi-FF links, FlagPicker)
+│   ├── CommandPalette.tsx   # Ctrl+K omnibox jump across accounts, consignees, SKUs, HTS
+│   └── FlagPills.tsx        # Tariff/PGA badges and grouped multi-select picker
+├── styles/app.css           # Design tokens (dark/light themes) and responsive layout styles
+├── App.tsx                  # App shell, tabs, debounced search, safe delete dialog
+└── main.tsx                 # Entry point
+```
+
+## Non-Negotiable Invariants
+
+1. **UUID Primary Keys & Relational Integrity**: All entities use `crypto.randomUUID()`. Never revert to auto-increment integer IDs. Deleting an Account must clean up or reassign `Importer.accountIds`; deleting an Importer must unlink or cascade-delete `HtsRecord.importerId`.
+2. **Legacy v1 Compatibility**: Keep `normalizeBackupPayload()` in `src/domain/parsers.ts` and the one-time v1 IndexedDB migration in `src/storage/indexedDbRepository.ts` working so existing `brokerage-desk` v1 exports restore with all foreign keys intact.
+3. **Preserve `createdAt` & Audit Trail**: Updates must preserve original `createdAt` timestamps and append an `AuditEntry` (19 CFR Part 163 Reasonable Care trail).
+4. **Keep Domain Pure & Tested**: Put customs calculations, parsers, and validators in `src/domain/` with Vitest coverage—do not bury business math inside React components.
+5. **Storage Abstraction**: UI components must talk only to `BrokerageRepository` (`src/storage/repository.ts`), never directly to `indexedDB`. To scale to multi-user cloud storage (Supabase/Postgres/FastAPI), implement a new `BrokerageRepository` adapter and swap `defaultRepository` in `src/App.tsx`.
+6. **Never Commit Real Client Data**: Do not commit real EINs, POAs, bonds, or commercial invoices to git. Keep test/demo data synthetic.
+
+## Customizing for Specific NetCHB Profiles
+
+- **NetCHB CSV Columns**: Edit `exportNetChbCsv()` in `src/domain/parsers.ts` to match a firm's exact Descartes NetCHB import profile order/header names.
+- **MPF / HMF Constants**: Update `MPF_RATE`, `MPF_MIN`, `MPF_MAX`, and `HMF_RATE` in `src/domain/tariffs.ts` whenever CBP publishes annual fiscal-year fee adjustments.
+- **Tariff & PGA Flags**: Extend `FLAG_DEFINITIONS` in `src/domain/tariffs.ts` and `parseTariffFlags()` in `src/domain/parsers.ts`.
