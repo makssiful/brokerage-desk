@@ -1,27 +1,34 @@
+import type { User } from "@supabase/supabase-js";
 import {
   Anchor,
   BookOpen,
   Building2,
+  Cloud,
   Database,
+  Eye,
   FileSpreadsheet,
+  HardDrive,
   History,
   Moon,
   RotateCcw,
   Search,
+  Share2,
   Sun,
   Users,
   Wrench,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityView } from "./components/ActivityView";
 import { CommandPalette, type PaletteHit } from "./components/CommandPalette";
 import { DataHubView } from "./components/DataHubView";
 import { EntryBuilderView } from "./components/EntryBuilderView";
 import { LookupView } from "./components/LookupView";
 import { RecordModal, type ModalState } from "./components/RecordModal";
+import { ShareModal } from "./components/ShareModal";
 import { AccountsView, HtsReferenceView, ImportersView } from "./components/TablesViews";
 import { ToolsView } from "./components/ToolsView";
 import { resolveCbpFeeSchedule, toLocalIsoDate, type CbpFeeOverride } from "./domain/cbpFees";
+import { getRolePermissions, ROLE_LABELS, type WorkspaceRole } from "./domain/permissions";
 import {
   evaluateDateExpiry,
   formatHts,
@@ -39,7 +46,15 @@ import type {
 } from "./domain/types";
 import type { UsitcHtsItem } from "./domain/usitc";
 import { defaultRepository } from "./storage/indexedDbRepository";
-import type { DeleteUndoToken } from "./storage/repository";
+import type { BrokerageRepository, DeleteUndoToken } from "./storage/repository";
+import {
+  getActorLabel,
+  getSupabaseClient,
+  isSupabaseConfigured,
+  listUserWorkspaces,
+  type WorkspaceSummary,
+} from "./storage/supabaseClient";
+import { SupabaseRepository } from "./storage/supabaseRepository";
 
 type TabId = "lookup" | "entry" | "accounts" | "importers" | "hts" | "tools" | "activity" | "data";
 
@@ -88,6 +103,7 @@ export function App() {
   const [worksheet, setWorksheet] = useState<EntryWorksheet>(createBlankWorksheet);
   const [feeOverride, setFeeOverride] = useState<CbpFeeOverride | null>(null);
   const [modal, setModal] = useState<ModalState>(null);
+  const [shareOpen, setShareOpen] = useState(false);
   const [deletePrompt, setDeletePrompt] = useState<DeletePrompt>(null);
   const [reassignAcctId, setReassignAcctId] = useState("");
   const [cascadeDeleteHts, setCascadeDeleteHts] = useState(false);
@@ -96,6 +112,21 @@ export function App() {
   const [theme, setTheme] = useState<"dark" | "light">(() =>
     localStorage.getItem("bd_theme") === "light" ? "light" : "dark",
   );
+
+  // Cloud / Shared Workspace state
+  const supabase = useMemo(() => getSupabaseClient(), []);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [storageMode, setStorageMode] = useState<"local" | "cloud">("local");
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [activeWorkspace, setActiveWorkspace] = useState<WorkspaceSummary | null>(null);
+  const activeRepoRef = useRef<BrokerageRepository>(defaultRepository);
+
+  const actor = useMemo(
+    () => (storageMode === "cloud" ? getActorLabel(cloudUser) : "Local Broker"),
+    [storageMode, cloudUser],
+  );
+  const activeRole: WorkspaceRole = storageMode === "cloud" ? activeWorkspace?.role || "viewer" : "owner";
+  const permissions = useMemo(() => getRolePermissions(activeRole), [activeRole]);
 
   const notify = useCallback((message: string, undoToken?: DeleteUndoToken) => {
     setToast({ message, undoToken });
@@ -130,46 +161,132 @@ export function App() {
   }, []);
 
   const refresh = useCallback(async () => {
-    const snap = await defaultRepository.loadSnapshot();
+    const snap = await activeRepoRef.current.loadSnapshot();
     setSnapshot(snap);
   }, []);
 
+  const loadDraftAndOverride = useCallback(async () => {
+    const [draft, savedOverride] = await Promise.all([
+      activeRepoRef.current.loadEntryDraft(),
+      activeRepoRef.current.loadCbpFeeOverride(),
+    ]);
+    if (draft) {
+      setWorksheet({
+        ...createBlankWorksheet(),
+        ...draft,
+        entryDate: draft.entryDate || toLocalIsoDate(),
+        lines: (draft.lines || []).map((l) => ({ ...l, adcvdCaseNo: l.adcvdCaseNo || "" })),
+      });
+    } else {
+      setWorksheet(createBlankWorksheet());
+    }
+    setFeeOverride(savedOverride);
+  }, []);
+
+  const refreshCloudWorkspaces = useCallback(async () => {
+    if (!supabase) return;
+    const { data } = await supabase.auth.getUser();
+    const u = data.user || null;
+    setCloudUser(u);
+    if (!u) {
+      setWorkspaces([]);
+      setActiveWorkspace(null);
+      setStorageMode("local");
+      return;
+    }
+    try {
+      const list = await listUserWorkspaces(supabase);
+      setWorkspaces(list);
+      const savedWsId = localStorage.getItem("bd_cloud_ws_id");
+      const preferred = list.find((w) => w.id === savedWsId) || list[0] || null;
+      if (preferred) {
+        setActiveWorkspace(preferred);
+        setStorageMode("cloud");
+      }
+    } catch (err) {
+      notify(`Cloud workspaces error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, [supabase, notify]);
+
+  // Initial local boot + optional Supabase auth session restore
   useEffect(() => {
     (async () => {
       try {
         const { migratedFromV1 } = await defaultRepository.init();
+        activeRepoRef.current = defaultRepository;
         await refresh();
-        const [draft, savedOverride] = await Promise.all([
-          defaultRepository.loadEntryDraft(),
-          defaultRepository.loadCbpFeeOverride(),
-        ]);
-        if (draft) {
-          setWorksheet({
-            ...createBlankWorksheet(),
-            ...draft,
-            entryDate: draft.entryDate || toLocalIsoDate(),
-            lines: (draft.lines || []).map((l) => ({ ...l, adcvdCaseNo: l.adcvdCaseNo || "" })),
-          });
-        }
-        if (savedOverride) setFeeOverride(savedOverride);
+        await loadDraftAndOverride();
         setReady(true);
         if (migratedFromV1) {
           notify("Automatically migrated existing Brokerage Desk v1 data with all links intact.");
+        }
+        if (supabase) {
+          await refreshCloudWorkspaces();
         }
       } catch (err) {
         setInitError(String(err));
       }
     })();
-  }, [refresh, notify]);
+  }, [refresh, loadDraftAndOverride, supabase, refreshCloudWorkspaces, notify]);
 
-  const handleWorksheetChange = useCallback((next: EntryWorksheet) => {
-    setWorksheet(next);
-    defaultRepository.saveEntryDraft(next).catch(() => {});
-  }, []);
+  // Watch Supabase Auth changes
+  useEffect(() => {
+    if (!supabase) return;
+    const { data } = supabase.auth.onAuthStateChange((_event, session) => {
+      setCloudUser(session?.user || null);
+      if (session?.user) {
+        refreshCloudWorkspaces();
+      } else {
+        setWorkspaces([]);
+        setActiveWorkspace(null);
+        setStorageMode("local");
+      }
+    });
+    return () => data.subscription.unsubscribe();
+  }, [supabase, refreshCloudWorkspaces]);
+
+  // Swap active repository and attach live Supabase Realtime subscription when in cloud mode
+  useEffect(() => {
+    if (!ready) return;
+    if (storageMode === "cloud" && supabase && activeWorkspace) {
+      const cloudRepo = new SupabaseRepository(supabase, activeWorkspace.id, actor);
+      activeRepoRef.current = cloudRepo;
+      localStorage.setItem("bd_cloud_ws_id", activeWorkspace.id);
+      let unsub: (() => void) | undefined;
+      (async () => {
+        try {
+          await refresh();
+          await loadDraftAndOverride();
+          unsub = cloudRepo.subscribe(() => {
+            refresh().catch(() => {});
+            activeRepoRef.current.loadCbpFeeOverride().then(setFeeOverride).catch(() => {});
+          });
+        } catch (err) {
+          notify(`Could not load shared workspace: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      })();
+      return () => {
+        unsub?.();
+      };
+    } else {
+      activeRepoRef.current = defaultRepository;
+      refresh().catch(() => {});
+      loadDraftAndOverride().catch(() => {});
+    }
+  }, [ready, storageMode, supabase, activeWorkspace, actor, refresh, loadDraftAndOverride, notify]);
+
+  const handleWorksheetChange = useCallback(
+    (next: EntryWorksheet) => {
+      setWorksheet(next);
+      if (permissions.canEdit) {
+        activeRepoRef.current.saveEntryDraft(next).catch(() => {});
+      }
+    },
+    [permissions.canEdit],
+  );
 
   const feeSchedule = useMemo(() => resolveCbpFeeSchedule(new Date(), feeOverride), [feeOverride]);
 
-  // Exact match with ToolsView's Compliance & Data Hygiene Queue count
   const hygieneCount = useMemo(() => {
     let n = feeSchedule.isStale ? 1 : 0;
     for (const imp of snapshot.importers) {
@@ -287,31 +404,35 @@ export function App() {
     importerId: string | null,
     netchbRefNo: string,
   ) => {
+    if (!permissions.canEdit) return;
     if (!line.htsCode.trim()) {
       notify("Enter an HTS code before saving to precedent.");
       return;
     }
-    await defaultRepository.saveHts({
-      importerId,
-      sku: line.sku,
-      netchbRefNo,
-      htsCode: line.htsCode,
-      htsNorm: normalizeHts(line.htsCode),
-      secondaryHts: line.secondaryHts,
-      itemDesc: line.description,
-      countryOfOrigin: line.countryOfOrigin,
-      manufacturerId: line.manufacturerId,
-      specialProgram: line.specialProgram,
-      dutyRate: line.dutyRate,
-      flags: line.flags,
-      adcvdCaseNo: line.adcvdCaseNo || "",
-      unit1: line.uom1,
-      unit2: line.uom2,
-      rulingRef: "",
-      verifiedBy: "",
-      verifiedAt: "",
-      itemNotes: line.notes,
-    });
+    await activeRepoRef.current.saveHts(
+      {
+        importerId,
+        sku: line.sku,
+        netchbRefNo,
+        htsCode: line.htsCode,
+        htsNorm: normalizeHts(line.htsCode),
+        secondaryHts: line.secondaryHts,
+        itemDesc: line.description,
+        countryOfOrigin: line.countryOfOrigin,
+        manufacturerId: line.manufacturerId,
+        specialProgram: line.specialProgram,
+        dutyRate: line.dutyRate,
+        flags: line.flags,
+        adcvdCaseNo: line.adcvdCaseNo || "",
+        unit1: line.uom1,
+        unit2: line.uom2,
+        rulingRef: "",
+        verifiedBy: "",
+        verifiedAt: "",
+        itemNotes: line.notes,
+      },
+      actor,
+    );
     await refresh();
     notify(`Saved ${formatHts(line.htsCode)} to HTS Precedent library.`);
   };
@@ -323,32 +444,36 @@ export function App() {
     } else if (hit.kind === "account") {
       const acct = snapshot.accounts.find((a) => a.id === hit.id);
       setTab("accounts");
-      if (acct) setModal({ kind: "account", record: acct });
+      if (acct && permissions.canEdit) setModal({ kind: "account", record: acct });
     } else {
       const rec = snapshot.hts.find((h) => h.id === hit.id);
       setTab("hts");
-      if (rec) setModal({ kind: "hts", record: rec });
+      if (rec && permissions.canEdit) setModal({ kind: "hts", record: rec });
     }
   };
 
   const executeDelete = async () => {
-    if (!deletePrompt) return;
+    if (!deletePrompt || !permissions.canDelete) return;
     let token: DeleteUndoToken | null = null;
     let label = "";
 
     if (deletePrompt.kind === "account") {
-      token = await defaultRepository.deleteAccount(deletePrompt.record.id, {
-        reassignToAccountId: reassignAcctId || null,
-      });
+      token = await activeRepoRef.current.deleteAccount(
+        deletePrompt.record.id,
+        { reassignToAccountId: reassignAcctId || null },
+        actor,
+      );
       label = `Deleted account "${deletePrompt.record.accountName}".`;
     } else if (deletePrompt.kind === "importer") {
-      token = await defaultRepository.deleteImporter(deletePrompt.record.id, {
-        cascadeHts: cascadeDeleteHts,
-      });
+      token = await activeRepoRef.current.deleteImporter(
+        deletePrompt.record.id,
+        { cascadeHts: cascadeDeleteHts },
+        actor,
+      );
       if (selectedImporterId === deletePrompt.record.id) setSelectedImporterId("");
       label = `Deleted consignee "${deletePrompt.record.consigneeName}".`;
     } else {
-      token = await defaultRepository.deleteHts(deletePrompt.record.id);
+      token = await activeRepoRef.current.deleteHts(deletePrompt.record.id, actor);
       label = `Deleted HTS ${deletePrompt.record.htsCode}.`;
     }
 
@@ -360,12 +485,31 @@ export function App() {
   };
 
   const handleUndoDelete = async () => {
-    if (!toast?.undoToken) return;
+    if (!toast?.undoToken || !permissions.canEdit) return;
     const tok = toast.undoToken;
     setToast(null);
-    await defaultRepository.undoDelete(tok);
+    await activeRepoRef.current.undoDelete(tok, actor);
     await refresh();
     notify("Restored deleted record and links.");
+  };
+
+  const handleUploadLocalToCloud = async () => {
+    if (storageMode !== "cloud" || !permissions.canImport) return;
+    const localSnap = await defaultRepository.loadSnapshot();
+    const res = await activeRepoRef.current.restoreBackup(
+      {
+        _meta: { app: "brokerage_desk", version: 2, exported: new Date().toISOString() },
+        accounts: localSnap.accounts,
+        importers: localSnap.importers,
+        hts: localSnap.hts,
+      },
+      "merge",
+      actor,
+    );
+    await refresh();
+    notify(
+      `Uploaded local data to shared workspace (${res.accounts} accounts, ${res.importers} importers, ${res.hts} HTS).`,
+    );
   };
 
   return (
@@ -404,6 +548,17 @@ export function App() {
         </div>
 
         <div className="topbar-actions">
+          <button
+            type="button"
+            className={`btn btn-sm ${storageMode === "cloud" ? "btn-primary" : "btn-ghost"}`}
+            onClick={() => setShareOpen(true)}
+            title="Share workspace, manage Viewer/Contributor/Editor roles, or connect Supabase live sync"
+          >
+            {storageMode === "cloud" ? <Cloud size={14} /> : isSupabaseConfigured ? <Share2 size={14} /> : <HardDrive size={14} />}
+            {storageMode === "cloud" && activeWorkspace
+              ? `${activeWorkspace.name} · ${ROLE_LABELS[activeRole]}`
+              : "Share"}
+          </button>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
@@ -445,10 +600,19 @@ export function App() {
       </nav>
 
       <main className="main">
+        {!permissions.canEdit && (
+          <div className="banner info">
+            <Eye size={16} style={{ flexShrink: 0, marginTop: 1 }} />
+            <div>
+              <strong>Read-Only Access (Viewer):</strong> You can search, inspect consignees, copy HTS codes, view Activity, and export NetCHB CSVs, but cannot modify or delete shared workspace records.
+            </div>
+          </div>
+        )}
+
         {initError ? (
           <div className="banner bad">
             <div>
-              <strong>IndexedDB unavailable</strong>
+              <strong>Storage unavailable</strong>
               <div>{initError}</div>
             </div>
           </div>
@@ -462,6 +626,7 @@ export function App() {
                 importers={snapshot.importers}
                 hts={snapshot.hts}
                 feeSchedule={feeSchedule}
+                canEdit={permissions.canEdit}
                 selectedImporterId={selectedImporterId}
                 onSelectImporter={setSelectedImporterId}
                 onEditAccount={(a) => setModal({ kind: "account", record: a })}
@@ -483,6 +648,7 @@ export function App() {
                 importers={snapshot.importers}
                 hts={snapshot.hts}
                 feeOverride={feeOverride}
+                canEdit={permissions.canEdit}
                 onSaveLineToPrecedent={handleSaveLineToPrecedent}
                 onNotify={notify}
               />
@@ -493,6 +659,7 @@ export function App() {
                 accounts={snapshot.accounts}
                 importers={snapshot.importers}
                 filter={debouncedSearch}
+                canEdit={permissions.canEdit}
                 onNew={() => setModal({ kind: "account" })}
                 onEdit={(a) => setModal({ kind: "account", record: a })}
                 onDelete={(a) =>
@@ -511,6 +678,7 @@ export function App() {
                 importers={snapshot.importers}
                 hts={snapshot.hts}
                 filter={debouncedSearch}
+                canEdit={permissions.canEdit}
                 onNew={() => setModal({ kind: "importer" })}
                 onEdit={(i) => setModal({ kind: "importer", record: i })}
                 onDelete={(i) =>
@@ -532,6 +700,7 @@ export function App() {
                 importers={snapshot.importers}
                 hts={snapshot.hts}
                 filter={debouncedSearch}
+                canEdit={permissions.canEdit}
                 onNew={() => setModal({ kind: "hts" })}
                 onEdit={(h) => setModal({ kind: "hts", record: h })}
                 onDelete={(h) => setDeletePrompt({ kind: "hts", record: h })}
@@ -546,19 +715,24 @@ export function App() {
                 importers={snapshot.importers}
                 hts={snapshot.hts}
                 feeSchedule={feeSchedule}
+                canEdit={permissions.canEdit}
+                canEditCbpFees={permissions.canEditCbpFees}
                 onSaveFeeOverride={async (next) => {
-                  await defaultRepository.saveCbpFeeOverride(next);
+                  await activeRepoRef.current.saveCbpFeeOverride(next, actor);
                   setFeeOverride(next);
                   await refresh();
                 }}
                 onApplyUsitcDriftUpdate={async (record, live) => {
-                  await defaultRepository.saveHts({
-                    ...record,
-                    dutyRate: live.general || record.dutyRate,
-                    unit1: live.units[0] ? live.units[0].replace(".", "").toUpperCase() : record.unit1,
-                    unit2: live.units[1] ? live.units[1].replace(".", "").toUpperCase() : "",
-                    verifiedAt: new Date().toISOString().slice(0, 10),
-                  });
+                  await activeRepoRef.current.saveHts(
+                    {
+                      ...record,
+                      dutyRate: live.general || record.dutyRate,
+                      unit1: live.units[0] ? live.units[0].replace(".", "").toUpperCase() : record.unit1,
+                      unit2: live.units[1] ? live.units[1].replace(".", "").toUpperCase() : "",
+                      verifiedAt: new Date().toISOString().slice(0, 10),
+                    },
+                    actor,
+                  );
                   await refresh();
                   notify(`Updated ${record.htsCode} from live USITC (${live.general || "unchanged"}).`);
                 }}
@@ -591,18 +765,19 @@ export function App() {
                 importers={snapshot.importers}
                 hts={snapshot.hts}
                 audit={snapshot.audit}
+                permissions={permissions}
                 onCommitImport={async (preview) => {
-                  const res = await defaultRepository.commitImport(preview);
+                  const res = await activeRepoRef.current.commitImport(preview, actor);
                   await refresh();
                   return res;
                 }}
                 onRestoreBackup={async (payload, mode) => {
-                  const res = await defaultRepository.restoreBackup(payload, mode);
+                  const res = await activeRepoRef.current.restoreBackup(payload, mode, actor);
                   await refresh();
                   return res;
                 }}
                 onSeedDemo={async () => {
-                  const res = await defaultRepository.seedDemo();
+                  const res = await activeRepoRef.current.seedDemo(actor);
                   await refresh();
                   notify(
                     res.added
@@ -611,12 +786,13 @@ export function App() {
                   );
                 }}
                 onWipeAll={async () => {
-                  await defaultRepository.wipeAll();
+                  if (!permissions.canWipe) return;
+                  await activeRepoRef.current.wipeAll(actor);
                   setSelectedImporterId("");
                   setWorksheet(createBlankWorksheet());
                   setFeeOverride(null);
                   await refresh();
-                  notify("All local workspace data and overrides wiped.");
+                  notify("Workspace database and overrides wiped.");
                 }}
                 onNotify={notify}
               />
@@ -631,12 +807,12 @@ export function App() {
         importers={snapshot.importers}
         onClose={() => setModal(null)}
         onSaveAccount={async (data) => {
-          await defaultRepository.saveAccount(data);
+          await activeRepoRef.current.saveAccount(data, actor);
           await refresh();
           notify(`Saved account "${data.accountName}".`);
         }}
         onSaveImporter={async (data) => {
-          const saved = await defaultRepository.saveImporter(data);
+          const saved = await activeRepoRef.current.saveImporter(data, actor);
           await refresh();
           if (!selectedImporterId) setSelectedImporterId(saved.id);
           notify(`Saved consignee "${data.consigneeName}".`);
@@ -644,32 +820,59 @@ export function App() {
         onSaveHts={async (data, newConsigneeName) => {
           let importerId = data.importerId;
           if (newConsigneeName) {
-            const createdImp = await defaultRepository.saveImporter({
-              consigneeName: newConsigneeName,
-              poaChannel: "THROUGH_FF",
-              accountIds: [],
-              importerNo: "",
-              poaStatus: "ACTIVE",
-              poaRefNo: "",
-              poaSignedDate: "",
-              poaExpiry: "",
-              poaSigner: "",
-              bondType: "CONTINUOUS",
-              bondNo: "",
-              bondSuretyCode: "",
-              bondExpiry: "",
-              defaultPort: "",
-              contacts: [],
-              standingDocRequirements: [],
-              importantFlags: [],
-              importerNotes: "",
-            });
+            const createdImp = await activeRepoRef.current.saveImporter(
+              {
+                consigneeName: newConsigneeName,
+                poaChannel: "THROUGH_FF",
+                accountIds: [],
+                importerNo: "",
+                poaStatus: "ACTIVE",
+                poaRefNo: "",
+                poaSignedDate: "",
+                poaExpiry: "",
+                poaSigner: "",
+                bondType: "CONTINUOUS",
+                bondNo: "",
+                bondSuretyCode: "",
+                bondExpiry: "",
+                defaultPort: "",
+                contacts: [],
+                standingDocRequirements: [],
+                importantFlags: [],
+                importerNotes: "",
+              },
+              actor,
+            );
             importerId = createdImp.id;
           }
-          await defaultRepository.saveHts({ ...data, importerId });
+          await activeRepoRef.current.saveHts({ ...data, importerId }, actor);
           await refresh();
           notify(`Saved HTS ${formatHts(data.htsCode)}.`);
         }}
+      />
+
+      <ShareModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        client={supabase}
+        user={cloudUser}
+        mode={storageMode}
+        workspaces={workspaces}
+        activeWorkspace={activeWorkspace}
+        onSelectWorkspace={(ws) => {
+          setActiveWorkspace(ws);
+          setStorageMode("cloud");
+          setSelectedImporterId("");
+          notify(`Switched to shared workspace "${ws.name}" (${ROLE_LABELS[ws.role]}).`);
+        }}
+        onUseLocal={() => {
+          setStorageMode("local");
+          setSelectedImporterId("");
+          setShareOpen(false);
+        }}
+        onRefreshWorkspaces={refreshCloudWorkspaces}
+        onUploadLocalToCloud={handleUploadLocalToCloud}
+        onNotify={notify}
       />
 
       {/* Safe relational delete modal */}
@@ -756,7 +959,7 @@ export function App() {
       {toast && (
         <div className="toast" role="status">
           <span>{toast.message}</span>
-          {toast.undoToken && (
+          {toast.undoToken && permissions.canEdit && (
             <button type="button" className="btn btn-primary btn-sm" onClick={handleUndoDelete}>
               <RotateCcw size={12} /> Undo
             </button>

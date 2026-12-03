@@ -6,6 +6,7 @@ import {
   type ImportPreview,
   type ImportTarget,
 } from "../domain/parsers";
+import type { RolePermissions } from "../domain/permissions";
 import type {
   Account,
   AuditEntry,
@@ -21,6 +22,7 @@ export function DataHubView({
   importers,
   hts,
   audit,
+  permissions,
   onCommitImport,
   onRestoreBackup,
   onSeedDemo,
@@ -31,6 +33,7 @@ export function DataHubView({
   importers: Importer[];
   hts: HtsRecord[];
   audit: AuditEntry[];
+  permissions: RolePermissions;
   onCommitImport: (preview: ImportPreview) => Promise<{ created: number; updated: number }>;
   onRestoreBackup: (
     payload: BackupPayloadV2 | BackupPayloadV1,
@@ -229,7 +232,14 @@ export function DataHubView({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!preview || Boolean(preview.error) || importing || preview.createCount + preview.updateCount === 0}
+            disabled={
+              !permissions.canImport ||
+              !preview ||
+              Boolean(preview.error) ||
+              importing ||
+              preview.createCount + preview.updateCount === 0
+            }
+            title={!permissions.canImport ? "Viewers have read-only access" : undefined}
             onClick={handleCommit}
           >
             {importing ? "Importing…" : `Commit Import (${(preview?.createCount || 0) + (preview?.updateCount || 0)} rows)`}
@@ -284,7 +294,19 @@ export function DataHubView({
               style={{ display: "none" }}
               onChange={handleJsonUpload}
             />
-            <button type="button" className="btn btn-ghost" onClick={() => jsonFileRef.current?.click()}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={!permissions.canImport || (restoreMode === "replace" && !permissions.canWipe)}
+              title={
+                !permissions.canImport
+                  ? "Viewers cannot restore backups"
+                  : restoreMode === "replace" && !permissions.canWipe
+                    ? "Only Owners and Editors can replace all workspace data"
+                    : undefined
+              }
+              onClick={() => jsonFileRef.current?.click()}
+            >
               <RotateCcw size={14} /> Restore JSON
             </button>
           </div>
@@ -299,12 +321,20 @@ export function DataHubView({
             and an expiring POA alert), and 4 HTS precedent lines. Re-clicking skips if already loaded.
           </p>
           <div className="toolbar" style={{ marginBottom: 0 }}>
-            <button type="button" className="btn btn-ghost" onClick={onSeedDemo}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={!permissions.canImport}
+              title={!permissions.canImport ? "Viewers have read-only access" : undefined}
+              onClick={onSeedDemo}
+            >
               <Sparkles size={14} /> Load Demo Dataset
             </button>
             <button
               type="button"
               className="btn btn-danger"
+              disabled={!permissions.canWipe}
+              title={!permissions.canWipe ? "Only Workspace Owners and Editors can wipe the database" : undefined}
               onClick={() => {
                 setWipeInput("");
                 setWipeModalOpen(true);
@@ -313,6 +343,11 @@ export function DataHubView({
               <Trash2 size={14} /> Wipe Everything
             </button>
           </div>
+          {!permissions.canWipe && (
+            <div className="hint" style={{ marginTop: 8 }}>
+              Only Workspace Owners and Editors can wipe the database.
+            </div>
+          )}
         </div>
       </div>
 

@@ -48,6 +48,7 @@ export function EntryBuilderView({
   importers,
   hts,
   feeOverride,
+  canEdit = true,
   onSaveLineToPrecedent,
   onNotify,
 }: {
@@ -57,6 +58,7 @@ export function EntryBuilderView({
   importers: Importer[];
   hts: HtsRecord[];
   feeOverride: CbpFeeOverride | null;
+  canEdit?: boolean;
   onSaveLineToPrecedent: (line: EntryLine, importerId: string | null, netchbRefNo: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
@@ -764,17 +766,19 @@ export function EntryBuilderView({
                         )}
                       </td>
                       <td style={{ whiteSpace: "nowrap" }}>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          title="Save this line to Consignee's HTS Precedent library"
-                          style={{ marginRight: 4 }}
-                          onClick={() =>
-                            onSaveLineToPrecedent(l, worksheet.importerId, worksheet.netchbRefNo)
-                          }
-                        >
-                          <BookmarkPlus size={13} />
-                        </button>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            title="Save this line to Consignee's HTS Precedent library"
+                            style={{ marginRight: 4 }}
+                            onClick={() =>
+                              onSaveLineToPrecedent(l, worksheet.importerId, worksheet.netchbRefNo)
+                            }
+                          >
+                            <BookmarkPlus size={13} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-danger btn-sm"

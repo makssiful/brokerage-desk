@@ -21,6 +21,7 @@ export function LookupView({
   importers,
   hts,
   feeSchedule,
+  canEdit = true,
   selectedImporterId,
   onSelectImporter,
   onEditAccount,
@@ -36,6 +37,7 @@ export function LookupView({
   importers: Importer[];
   hts: HtsRecord[];
   feeSchedule: ResolvedCbpFeeSchedule;
+  canEdit?: boolean;
   selectedImporterId: string;
   onSelectImporter: (id: string) => void;
   onEditAccount: (acct: Account) => void;
@@ -280,20 +282,24 @@ export function LookupView({
             >
               <FileSpreadsheet size={15} /> Start NetCHB Entry
             </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => onEditImporter(selectedImporter)}
-            >
-              <Pencil size={14} /> Edit Consignee
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              onClick={() => onNewHtsForImporter(selectedImporter.id)}
-            >
-              <Plus size={14} /> Add HTS Line
-            </button>
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => onEditImporter(selectedImporter)}
+                >
+                  <Pencil size={14} /> Edit Consignee
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => onNewHtsForImporter(selectedImporter.id)}
+                >
+                  <Plus size={14} /> Add HTS Line
+                </button>
+              </>
+            )}
           </>
         ) : (
           <span className="muted">Pick a consignee (or press Ctrl+K) to open flags, billing, POA/Bond, and HTS precedent.</span>
@@ -378,7 +384,7 @@ export function LookupView({
             <div className="card">
               <div className="card-header">
                 <h3>Account / Forwarders</h3>
-                {primaryAccount && (
+                {primaryAccount && canEdit && (
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -564,13 +570,15 @@ export function LookupView({
                   (click any HTS code to copy)
                 </span>
               </h3>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                onClick={() => onNewHtsForImporter(selectedImporter.id)}
-              >
-                <Plus size={13} /> New HTS Line
-              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => onNewHtsForImporter(selectedImporter.id)}
+                >
+                  <Plus size={13} /> New HTS Line
+                </button>
+              )}
             </div>
             {precedent.length === 0 ? (
               <div className="empty">No HTS classification precedent for this consignee yet.</div>
@@ -642,13 +650,15 @@ export function LookupView({
                           >
                             + Entry
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => onEditHts(h)}
-                          >
-                            Edit
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => onEditHts(h)}
+                            >
+                              Edit
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}

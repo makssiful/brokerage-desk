@@ -61,6 +61,7 @@ export function AccountsView({
   accounts,
   importers,
   filter,
+  canEdit = true,
   onNew,
   onEdit,
   onDelete,
@@ -68,6 +69,7 @@ export function AccountsView({
   accounts: Account[];
   importers: Importer[];
   filter: string;
+  canEdit?: boolean;
   onNew: () => void;
   onEdit: (acct: Account) => void;
   onDelete: (acct: Account) => void;
@@ -110,9 +112,11 @@ export function AccountsView({
   return (
     <div>
       <div className="toolbar">
-        <button type="button" className="btn btn-primary" onClick={onNew}>
-          <Plus size={15} /> New Account
-        </button>
+        {canEdit && (
+          <button type="button" className="btn btn-primary" onClick={onNew}>
+            <Plus size={15} /> New Account
+          </button>
+        )}
         <span className="muted">Freight forwarders and direct clients — billing rules &amp; fee schedules live here once.</span>
         <div className="spacer" />
         <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} disabled={!filtered.length}>
@@ -172,17 +176,21 @@ export function AccountsView({
                         </div>
                       </td>
                       <td style={{ whiteSpace: "nowrap" }}>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ marginRight: 6 }}
-                          onClick={() => onEdit(a)}
-                        >
-                          <Pencil size={13} /> Edit
-                        </button>
-                        <button type="button" className="btn btn-danger btn-sm" onClick={() => onDelete(a)}>
-                          <Trash2 size={13} />
-                        </button>
+                        {canEdit && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ marginRight: 6 }}
+                              onClick={() => onEdit(a)}
+                            >
+                              <Pencil size={13} /> Edit
+                            </button>
+                            <button type="button" className="btn btn-danger btn-sm" onClick={() => onDelete(a)}>
+                              <Trash2 size={13} />
+                            </button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );
@@ -202,6 +210,7 @@ export function ImportersView({
   importers,
   hts,
   filter,
+  canEdit = true,
   onNew,
   onEdit,
   onDelete,
@@ -211,6 +220,7 @@ export function ImportersView({
   importers: Importer[];
   hts: HtsRecord[];
   filter: string;
+  canEdit?: boolean;
   onNew: () => void;
   onEdit: (imp: Importer) => void;
   onDelete: (imp: Importer) => void;
@@ -275,9 +285,11 @@ export function ImportersView({
   return (
     <div>
       <div className="toolbar">
-        <button type="button" className="btn btn-primary" onClick={onNew}>
-          <Plus size={15} /> New POA Importer
-        </button>
+        {canEdit && (
+          <button type="button" className="btn btn-primary" onClick={onNew}>
+            <Plus size={15} /> New POA Importer
+          </button>
+        )}
         <span className="muted">Consignees with POA &amp; Bond profiles. Supports linking multiple forwarders.</span>
         <div className="spacer" />
         <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} disabled={!filtered.length}>
@@ -356,17 +368,21 @@ export function ImportersView({
                       </td>
                       <td className="num">{htsCount}</td>
                       <td style={{ whiteSpace: "nowrap" }}>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ marginRight: 6 }}
-                          onClick={() => onEdit(i)}
-                        >
-                          <Pencil size={13} /> Edit
-                        </button>
-                        <button type="button" className="btn btn-danger btn-sm" onClick={() => onDelete(i)}>
-                          <Trash2 size={13} />
-                        </button>
+                        {canEdit && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ marginRight: 6 }}
+                              onClick={() => onEdit(i)}
+                            >
+                              <Pencil size={13} /> Edit
+                            </button>
+                            <button type="button" className="btn btn-danger btn-sm" onClick={() => onDelete(i)}>
+                              <Trash2 size={13} />
+                            </button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );
@@ -385,6 +401,7 @@ export function HtsReferenceView({
   importers,
   hts,
   filter,
+  canEdit = true,
   onNew,
   onEdit,
   onDelete,
@@ -394,6 +411,7 @@ export function HtsReferenceView({
   importers: Importer[];
   hts: HtsRecord[];
   filter: string;
+  canEdit?: boolean;
   onNew: () => void;
   onEdit: (rec: HtsRecord) => void;
   onDelete: (rec: HtsRecord) => void;
@@ -465,9 +483,11 @@ export function HtsReferenceView({
   return (
     <div>
       <div className="toolbar">
-        <button type="button" className="btn btn-primary" onClick={onNew}>
-          <Plus size={15} /> New HTS Line
-        </button>
+        {canEdit && (
+          <button type="button" className="btn btn-primary" onClick={onNew}>
+            <Plus size={15} /> New HTS Line
+          </button>
+        )}
         <span className="muted">Classification precedent library (click any HTS code to copy).</span>
         <div className="spacer" />
         <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} disabled={!filtered.length}>
@@ -538,17 +558,21 @@ export function HtsReferenceView({
                         >
                           + Entry
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          style={{ marginRight: 4 }}
-                          onClick={() => onEdit(h)}
-                        >
-                          Edit
-                        </button>
-                        <button type="button" className="btn btn-danger btn-sm" onClick={() => onDelete(h)}>
-                          <Trash2 size={13} />
-                        </button>
+                        {canEdit && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ marginRight: 4 }}
+                              onClick={() => onEdit(h)}
+                            >
+                              Edit
+                            </button>
+                            <button type="button" className="btn btn-danger btn-sm" onClick={() => onDelete(h)}>
+                              <Trash2 size={13} />
+                            </button>
+                          </>
+                        )}
                       </td>
                     </tr>
                   );

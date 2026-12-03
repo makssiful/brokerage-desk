@@ -30,8 +30,17 @@ npm run build    # Type-check and build static production bundle to dist/
   - Multi-line-safe RFC-4180 CSV & Excel TSV parser with non-colliding header matching and **Dry-Run Preview** (Upsert vs Skip).
   - Immutable **UUID primary keys** across all stores, safe relational delete prompts, automatic first-boot migration from legacy `brokerage_desk` v1 IndexedDB, and v1/v2 JSON backup/restore without breaking foreign keys.
 
-## Scaling to Multi-User / Cloud
+## Shared Team Mode (Supabase + Realtime + Access Levels)
 
-All persistence goes through `BrokerageRepository` in `src/storage/repository.ts`. To move from single-user IndexedDB (`src/storage/indexedDbRepository.ts`) to a shared team database:
-1. Implement `BrokerageRepository` against your REST/Supabase/PostgreSQL backend.
-2. Swap `defaultRepository` in `src/App.tsx` and pass the authenticated user name as `actor` to each repository call.
+Brokerage Desk runs **local-first in IndexedDB** by default with zero setup. To enable **live shared multi-user data** and the **Share menu** (`Owner` / `Editor` / `Contributor` / `Viewer` roles enforced in Postgres Row-Level Security):
+
+1. Create a free project at [supabase.com](https://supabase.com/) and run `supabase/schema.sql` in the SQL Editor.
+2. Copy `.env.example` to `.env.local` and fill in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
+3. *(Optional for production USITC lookups)* Deploy `supabase/functions/usitc-proxy` (`supabase functions deploy usitc-proxy --no-verify-jwt`) and set `VITE_USITC_PROXY_URL`.
+4. Click **Share** in the top bar to sign in, create a shared workspace, upload any existing local browser data, and invite collaborators by email as **Viewer**, **Contributor**, or **Editor**.
+
+### Role Permissions (Enforced in Postgres RLS + UI)
+- **Owner**: Full access — add, edit, delete, wipe database (typing `WIPE`), manage all member roles.
+- **Editor**: Add, edit, delete, wipe database (typing `WIPE`), manage Contributors & Viewers.
+- **Contributor**: Add, edit, import, and delete records; cannot wipe database or manage access.
+- **Viewer**: Strictly read-only — search (`Ctrl+K`), view consignees, copy HTS codes, view Activity, and export NetCHB CSVs.

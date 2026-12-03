@@ -34,11 +34,16 @@ src/
 │   ├── usitc.ts             # Official USITC HTSUS REST API client (hts.usitc.gov/reststop)
 │   ├── tariffs.test.ts      # Unit tests for MID, duty/MPF/HMF, fees, validators
 │   └── parsers.test.ts      # Unit tests for TSV/CSV, header mapping, invoice match, v1 restore
-├── storage/                 # Persistence boundary (swap adapter here to scale to cloud)
-│   ├── repository.ts        # BrokerageRepository interface
-│   ├── indexedDbRepository.ts # IndexedDB v2 adapter + auto v1 migration + audit log
-│   ├── indexedDbRepository.test.ts # Repository CRUD, relational delete cleanup, v1 restore tests
+├── storage/                 # Persistence boundary (Local IndexedDB + Shared Supabase Realtime)
+│   ├── repository.ts        # BrokerageRepository interface + DeleteUndoToken
+│   ├── indexedDbRepository.ts # Local IndexedDB v2 adapter + auto v1 migration + Undo + audit log
+│   ├── supabaseClient.ts    # Supabase client, workspace membership, email invites & role helpers
+│   ├── supabaseRepository.ts  # Shared Postgres + Realtime BrokerageRepository adapter
+│   ├── indexedDbRepository.test.ts # Repository CRUD, Undo delete, relational cleanup, v1 restore tests
 │   └── seed.ts              # Demo dataset (2 accounts, 3 POA importers, 4 HTS lines)
+supabase/
+├── schema.sql               # Postgres tables, RLS policies (owner/editor/contributor/viewer), Realtime
+└── functions/usitc-proxy/   # Edge Function CORS proxy for live USITC HTSUS lookups in production
 ├── components/              # Focused React UI views
 │   ├── LookupView.tsx       # Searchable consignee dossier, combined alerts, precedent table
 │   ├── EntryBuilderView.tsx # NetCHB Entry Worksheet, invoice paste matcher, live duty/fees, CSV export

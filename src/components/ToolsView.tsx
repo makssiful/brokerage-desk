@@ -42,6 +42,8 @@ export function ToolsView({
   importers,
   hts,
   feeSchedule,
+  canEdit = true,
+  canEditCbpFees = true,
   onSaveFeeOverride,
   onApplyUsitcDriftUpdate,
   onEditImporter,
@@ -54,6 +56,8 @@ export function ToolsView({
   importers: Importer[];
   hts: HtsRecord[];
   feeSchedule: ResolvedCbpFeeSchedule;
+  canEdit?: boolean;
+  canEditCbpFees?: boolean;
   onSaveFeeOverride: (override: CbpFeeOverride | null) => Promise<void>;
   onApplyUsitcDriftUpdate: (record: HtsRecord, live: UsitcHtsItem) => Promise<void>;
   onEditImporter: (imp: Importer) => void;
@@ -345,14 +349,16 @@ export function ToolsView({
                       <td style={{ whiteSpace: "nowrap" }}>
                         {item.htsno && (
                           <>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              style={{ marginRight: 4 }}
-                              onClick={() => onSaveUsitcAsHts(item)}
-                            >
-                              <Plus size={12} /> Ref
-                            </button>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                style={{ marginRight: 4 }}
+                                onClick={() => onSaveUsitcAsHts(item)}
+                              >
+                                <Plus size={12} /> Ref
+                              </button>
+                            )}
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
@@ -467,24 +473,26 @@ export function ToolsView({
               <CalendarClock size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
               CBP MPF &amp; HMF Schedule (Annual Oct 1 Sync)
             </h3>
-            <div style={{ display: "flex", gap: 6 }}>
-              {feeSchedule.isCustomOverride && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={async () => {
-                    await onSaveFeeOverride(null);
-                    setEditingFees(false);
-                    onNotify("Reset CBP fee schedule to built-in FY table.");
-                  }}
-                >
-                  <RotateCcw size={12} /> Reset
+            {canEditCbpFees && (
+              <div style={{ display: "flex", gap: 6 }}>
+                {feeSchedule.isCustomOverride && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={async () => {
+                      await onSaveFeeOverride(null);
+                      setEditingFees(false);
+                      onNotify("Reset CBP fee schedule to built-in FY table.");
+                    }}
+                  >
+                    <RotateCcw size={12} /> Reset
+                  </button>
+                )}
+                <button type="button" className="btn btn-ghost btn-sm" onClick={openFeeEditor}>
+                  {editingFees ? "Editing" : "Override Caps"}
                 </button>
-              )}
-              <button type="button" className="btn btn-ghost btn-sm" onClick={openFeeEditor}>
-                {editingFees ? "Editing" : "Override Caps"}
-              </button>
-            </div>
+              </div>
+            )}
           </div>
 
           {feeSchedule.isStale && feeSchedule.staleReason && (
@@ -642,7 +650,7 @@ export function ToolsView({
                             ))}
                           </td>
                           <td style={{ whiteSpace: "nowrap" }}>
-                            {r.liveItem ? (
+                            {canEdit && r.liveItem ? (
                               <button
                                 type="button"
                                 className="btn btn-primary btn-sm"
@@ -661,7 +669,7 @@ export function ToolsView({
                               >
                                 Apply USITC
                               </button>
-                            ) : (
+                            ) : canEdit ? (
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-sm"
@@ -669,7 +677,7 @@ export function ToolsView({
                               >
                                 Review
                               </button>
-                            )}
+                            ) : null}
                           </td>
                         </tr>
                       ))}
@@ -722,9 +730,11 @@ export function ToolsView({
                     </td>
                     <td className="muted">{item.detail}</td>
                     <td>
-                      <button type="button" className="btn btn-ghost btn-sm" onClick={item.onFix}>
-                        Fix
-                      </button>
+                      {canEdit && (
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={item.onFix}>
+                          Fix
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
