@@ -1,4 +1,5 @@
-import { resolveCbpFeeSchedule, type ResolvedCbpFeeSchedule } from "./cbpFees";
+import { resolveCbpFeeSchedule, toLocalIsoDate, type ResolvedCbpFeeSchedule } from "./cbpFees";
+import { isValidMidFormat } from "./mid";
 import type { Account, EntryLine, EntryWorksheet, FeeRules, Importer } from "./types";
 
 export interface FlagDefinition {
@@ -36,28 +37,28 @@ export const FLAG_DEFINITIONS: Record<string, FlagDefinition> = {
     label: "Sec 301 L1",
     category: "TARIFF",
     tone: "warn",
-    checklistPrompt: "Apply Ch. 99 Sec 301 List 1 (9903.88.01) if COO is CN.",
+    checklistPrompt: "Apply Ch. 99 Sec 301 List 1 (9903.88.01 — 25%) if COO is CN.",
   },
   SEC301_LIST2: {
     code: "SEC301_LIST2",
     label: "Sec 301 L2",
     category: "TARIFF",
     tone: "warn",
-    checklistPrompt: "Apply Ch. 99 Sec 301 List 2 (9903.88.02) if COO is CN.",
+    checklistPrompt: "Apply Ch. 99 Sec 301 List 2 (9903.88.02 — 25%) if COO is CN.",
   },
   SEC301_LIST3: {
     code: "SEC301_LIST3",
     label: "Sec 301 L3",
     category: "TARIFF",
     tone: "warn",
-    checklistPrompt: "Apply Ch. 99 Sec 301 List 3 (9903.88.03) if COO is CN.",
+    checklistPrompt: "Apply Ch. 99 Sec 301 List 3 (9903.88.03 — 25%) if COO is CN.",
   },
   SEC301_LIST4A: {
     code: "SEC301_LIST4A",
     label: "Sec 301 L4A",
     category: "TARIFF",
     tone: "warn",
-    checklistPrompt: "Apply Ch. 99 Sec 301 List 4A (9903.88.15) if COO is CN.",
+    checklistPrompt: "Apply Ch. 99 Sec 301 List 4A (9903.88.15 — 7.5%) if COO is CN.",
   },
   IEEPA_RECIPROCAL: {
     code: "IEEPA_RECIPROCAL",
@@ -140,12 +141,54 @@ export const FLAG_DEFINITIONS: Record<string, FlagDefinition> = {
 
 export const ALL_FLAG_CODES = Object.keys(FLAG_DEFINITIONS);
 
+/** 19 CFR 24.23(c) Special Program Indicators (FTAs) that exempt formal entries from MPF */
+export const MPF_EXEMPT_SPIS = new Set([
+  "S",
+  "S+",
+  "AU",
+  "BH",
+  "CL",
+  "CO",
+  "IL",
+  "KR",
+  "OM",
+  "PA",
+  "PE",
+  "SG",
+  "P",
+  "P+",
+]);
+
+/**
+ * Infers baseline Chapter 99 additional tariff % from flags + Country of Origin.
+ * - Sec 301 Lists 1, 2, 3 -> 25% ONLY when COO is CN
+ * - Sec 301 List 4A -> 7.5% ONLY when COO is CN
+ * - Sec 232 Steel / Aluminum / Derivative -> 25% baseline (verify stacked Ch. 99 proclamation rate)
+ */
+export function inferDefaultAdditionalDutyPct(flags: string[], countryOfOrigin: string): number {
+  const coo = (countryOfOrigin || "").trim().toUpperCase();
+  const set = new Set(flags || []);
+  let pct = 0;
+
+  if (coo === "CN") {
+    if (set.has("SEC301_LIST1") || set.has("SEC301_LIST2") || set.has("SEC301_LIST3")) {
+      pct += 25;
+    } else if (set.has("SEC301_LIST4A")) {
+      pct += 7.5;
+    }
+  }
+  if (set.has("SEC232_STEEL") || set.has("SEC232_ALUM") || set.has("SEC232_DERIV")) {
+    pct += 25;
+  }
+  return pct;
+}
+
 /** Strip everything except digits from an HTS code */
 export function normalizeHts(code: string): string {
   return String(code || "").replace(/[^0-9]/g, "");
 }
 
-/** Format 8- or 10-digit HTS into standard dotted CBP/NetCHB format (XXXX.XX.XXXX) */
+/** Format 6-, 8-, or 10-digit HTS into standard dotted CBP/NetCHB format (XXXX.XX.XXXX) */
 export function formatHts(code: string): string {
   const digits = normalizeHts(code);
   if (digits.length === 10) {
@@ -164,16 +207,30 @@ export function isFullHts10(code: string): boolean {
   return normalizeHts(code).length === 10;
 }
 
-/** Validate US EIN (XX-XXXXXXX or XX-XXXXXXX00), SSN (XXX-XX-XXXX), or CBP-assigned # (YYDDPP-XXXXX) */
+/** Validate & normalize US EIN (XX-XXXXXXX or XX-XXXXXXX00), CBP# (YYDDPP-XXXXX), or SSN */
 export function validateImporterNo(raw: string): { valid: boolean; normalized: string; message?: string } {
   const v = raw.trim().toUpperCase();
   if (!v) return { valid: true, normalized: "" };
-  const ein = /^\d{2}-?\d{7}(?:[A-Z0-9]{2})?$/;
-  const cbp = /^\d{6}-?\d{5}$/;
-  const ssn = /^\d{3}-?\d{2}-?\d{4}$/;
-  if (ein.test(v) || cbp.test(v) || ssn.test(v)) {
-    return { valid: true, normalized: v };
+
+  const einMatch = v.match(/^(\d{2})-?(\d{7})([A-Z0-9]{2})?$/);
+  if (einMatch) {
+    if (einMatch[1] === "00") {
+      return { valid: false, normalized: v, message: 'EIN prefix "00" is not valid.' };
+    }
+    const suffix = einMatch[3] || "";
+    return { valid: true, normalized: `${einMatch[1]}-${einMatch[2]}${suffix}` };
   }
+
+  const cbpMatch = v.match(/^(\d{6})-?(\d{5})$/);
+  if (cbpMatch) {
+    return { valid: true, normalized: `${cbpMatch[1]}-${cbpMatch[2]}` };
+  }
+
+  const ssnMatch = v.match(/^(\d{3})-?(\d{2})-?(\d{4})$/);
+  if (ssnMatch) {
+    return { valid: true, normalized: `${ssnMatch[1]}-${ssnMatch[2]}-${ssnMatch[3]}` };
+  }
+
   return {
     valid: false,
     normalized: v,
@@ -220,11 +277,50 @@ export function isGenericDescription(desc: string): boolean {
 export function parseAdValoremRatePct(rateStr: string): number {
   const s = (rateStr || "").trim().toLowerCase();
   if (!s || s === "free" || s === "0") return 0;
-  const pctMatch = s.match(/(\d+(?:\.\d+)?)\s*%/);
-  if (pctMatch) return Number(pctMatch[1]);
+  let total = 0;
+  let found = false;
+  for (const m of s.matchAll(/(\d+(?:\.\d+)?)\s*%/g)) {
+    total += Number(m[1]);
+    found = true;
+  }
+  if (found) return total;
   const plainNum = s.match(/^(\d+(?:\.\d+)?)$/);
   if (plainNum) return Number(plainNum[1]);
   return 0;
+}
+
+const UNIT_ALIASES: Record<string, string> = {
+  KG: "KG",
+  KGS: "KG",
+  KILOGRAM: "KG",
+  KILOGRAMS: "KG",
+  NO: "NO",
+  NOS: "NO",
+  EACH: "NO",
+  EA: "NO",
+  PC: "NO",
+  PCS: "NO",
+  UNIT: "NO",
+  DOZ: "DOZ",
+  DOZEN: "DOZ",
+  DOZENS: "DOZ",
+  L: "L",
+  LITER: "L",
+  LITERS: "L",
+  LITRE: "L",
+  PRS: "PRS",
+  PAIR: "PRS",
+  PAIRS: "PRS",
+  T: "T",
+  TON: "T",
+  TONS: "T",
+  M2: "M2",
+  SQM: "M2",
+};
+
+function canonUnit(u: string): string {
+  const clean = (u || "").replace(/\./g, "").trim().toUpperCase();
+  return UNIT_ALIASES[clean] || clean;
 }
 
 export interface LineDutyDetail {
@@ -236,16 +332,32 @@ export interface LineDutyDetail {
 }
 
 /**
- * Evaluates ad valorem ("6.8%"), specific ("2.5¢/kg", "$0.30/NO", "14¢/doz"),
+ * Evaluates ad valorem ("6.8%"), specific ("2.5¢/kg", "$0.30/NO", "2.5¢ each"),
  * and compound ("2.5¢/kg + 4.2%") CBP statutory duty strings plus Ch. 99 additional %.
+ * Respects Special Program Indicators (SPI) by estimating 0% preferential base duty with verification reminder.
  */
-export function calculateLineDuty(line: EntryLine): LineDutyDetail {
+export function calculateLineDuty(line: EntryLine, entryType = "01"): LineDutyDetail {
   const val = Math.max(0, Number(line.enteredValue) || 0);
-  const raw = (line.dutyRate || "").trim();
-  const lower = raw.toLowerCase();
+  if (entryType === "23") {
+    // HTSUS 9813 Temporary Importation Under Bond (TIB) is duty-free
+    return { baseDuty: 0, additionalDuty: 0, adValoremComponent: 0, specificComponent: 0 };
+  }
+
   const addPct = Math.max(0, Number(line.additionalDutyPct) || 0);
   const additionalDuty = val * (addPct / 100);
 
+  if ((line.specialProgram || "").trim()) {
+    return {
+      baseDuty: 0,
+      additionalDuty,
+      adValoremComponent: 0,
+      specificComponent: 0,
+      warning: `SPI "${line.specialProgram.trim().toUpperCase()}" claimed — base duty estimated $0; verify FTA origin certificate & Special column eligibility in NetCHB.`,
+    };
+  }
+
+  const raw = (line.dutyRate || "").trim();
+  const lower = raw.toLowerCase();
   if (!raw || lower === "free" || lower === "0" || lower === "0%") {
     return { baseDuty: 0, additionalDuty, adValoremComponent: 0, specificComponent: 0 };
   }
@@ -253,47 +365,52 @@ export function calculateLineDuty(line: EntryLine): LineDutyDetail {
   let adValoremComponent = 0;
   let specificComponent = 0;
   let matchedAny = false;
-  let warning: string | undefined;
+  const warnings: string[] = [];
 
-  const pctMatch = lower.match(/(\d+(?:\.\d+)?)\s*%/);
-  if (pctMatch) {
-    adValoremComponent = val * (Number(pctMatch[1]) / 100);
+  const pctMatches = Array.from(lower.matchAll(/(\d+(?:\.\d+)?)\s*%/g));
+  if (pctMatches.length > 0) {
+    for (const m of pctMatches) adValoremComponent += val * (Number(m[1]) / 100);
     matchedAny = true;
   } else if (/^\d+(?:\.\d+)?$/.test(lower)) {
     adValoremComponent = val * (Number(lower) / 100);
     matchedAny = true;
   }
 
-  // Match specific rates such as "2.5¢/kg", "2.5 cents/kg", "$0.30/no.", "$1.20/liter"
-  const specificRegex = /(?:(\$|usd\s*)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:¢|cents?))\s*(?:\/|per\s+)([a-z0-9.]+)/gi;
+  // Match specific rates: "2.5¢/kg", "2.5 cents/kg", "$0.30/no.", "2.5¢ each"
+  const specificRegex =
+    /(?:(\$|usd\s*)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:¢|cents?))\s*(?:(?:\/|per\s+)([a-z0-9.]+)|\b(each)\b)/gi;
+  const u1 = canonUnit(line.uom1);
+  const u2 = canonUnit(line.uom2);
+
   for (const m of raw.matchAll(specificRegex)) {
     matchedAny = true;
     const isDollars = Boolean(m[1]);
     const amountPerUnit = isDollars ? Number(m[2]) : Number(m[3]) / 100;
-    const unitToken = (m[4] || "").replace(/\./g, "").toUpperCase();
+    const rateUnit = canonUnit(m[4] || m[5] || "");
 
     let qty = 0;
-    if (unitToken === "KG" || unitToken === "KGS" || unitToken === "KILOGRAM") {
-      if (line.uom1.toUpperCase() === "KG" && line.quantity1 > 0) qty = line.quantity1;
-      else if (line.uom2.toUpperCase() === "KG" && line.quantity2 > 0) qty = line.quantity2;
-      else if (line.grossWeightKg > 0) qty = line.grossWeightKg;
-    } else if (unitToken === line.uom1.toUpperCase() && line.quantity1 > 0) {
+    if (rateUnit === u1 && line.quantity1 > 0) {
       qty = line.quantity1;
-    } else if (unitToken === line.uom2.toUpperCase() && line.quantity2 > 0) {
+    } else if (rateUnit === u2 && line.quantity2 > 0) {
       qty = line.quantity2;
-    } else if (line.quantity1 > 0) {
-      qty = line.quantity1;
+    } else if (rateUnit === "KG" && line.grossWeightKg > 0) {
+      qty = line.grossWeightKg;
+      warnings.push(`Specific duty "${raw}" estimated using Gross Weight (${line.grossWeightKg} kg) — verify net dutiable kg.`);
+    } else if (rateUnit === "DOZ" && u1 === "NO" && line.quantity1 > 0) {
+      qty = line.quantity1 / 12;
+    } else {
+      warnings.push(
+        `Specific duty "${raw}" requires quantity in ${rateUnit || "matching UOM"} (current UOM1: ${u1 || "blank"}).`,
+      );
     }
 
     if (qty > 0) {
       specificComponent += amountPerUnit * qty;
-    } else {
-      warning = `Specific duty "${raw}" needs Qty/Weight (${unitToken}) to compute.`;
     }
   }
 
   if (!matchedAny) {
-    warning = `Could not auto-calculate complex duty rate "${raw}" — verify in NetCHB.`;
+    warnings.push(`Could not auto-calculate complex duty rate "${raw}" — verify in NetCHB.`);
   }
 
   return {
@@ -301,7 +418,7 @@ export function calculateLineDuty(line: EntryLine): LineDutyDetail {
     additionalDuty,
     adValoremComponent,
     specificComponent,
-    warning,
+    warning: warnings.length ? warnings.join(" ") : undefined,
   };
 }
 
@@ -317,7 +434,6 @@ export interface DutyEstimate {
   dutyWarnings: Array<{ lineNo: number; message: string }>;
 }
 
-// Re-export active default CBP constants for backwards compatibility / reference
 const ACTIVE_DEFAULT_SCHEDULE = resolveCbpFeeSchedule();
 export const MPF_RATE = ACTIVE_DEFAULT_SCHEDULE.mpfRate;
 export const MPF_MIN = ACTIVE_DEFAULT_SCHEDULE.mpfMin;
@@ -328,8 +444,9 @@ export function estimateEntryDuties(
   worksheet: EntryWorksheet,
   feeSchedule?: ResolvedCbpFeeSchedule,
 ): DutyEstimate {
-  const schedule = feeSchedule || resolveCbpFeeSchedule();
+  const schedule = feeSchedule || resolveCbpFeeSchedule(worksheet.entryDate || new Date());
   let totalEnteredValue = 0;
+  let mpfDutiableValue = 0;
   let baseDuty = 0;
   let additionalDuty = 0;
   const dutyWarnings: Array<{ lineNo: number; message: string }> = [];
@@ -337,7 +454,11 @@ export function estimateEntryDuties(
   for (const line of worksheet.lines) {
     const val = Math.max(0, Number(line.enteredValue) || 0);
     totalEnteredValue += val;
-    const calc = calculateLineDuty(line);
+    const spi = (line.specialProgram || "").trim().toUpperCase();
+    if (!MPF_EXEMPT_SPIS.has(spi)) {
+      mpfDutiableValue += val;
+    }
+    const calc = calculateLineDuty(line, worksheet.entryType);
     baseDuty += calc.baseDuty;
     additionalDuty += calc.additionalDuty;
     if (calc.warning) {
@@ -345,18 +466,27 @@ export function estimateEntryDuties(
     }
   }
 
-  const isFormalEntry =
-    worksheet.entryType !== "11" && (totalEnteredValue > 2500 || worksheet.entryType === "03");
+  const isTib = worksheet.entryType === "23";
+  const isInformal = worksheet.entryType === "11";
+  // Formal entries (01, 03) are ALWAYS formal regardless of value; Type 11 is informal; Type 23 (TIB) is MPF-exempt
+  const isFormalEntry = !isTib && !isInformal;
 
   let mpf = 0;
-  if (totalEnteredValue > 0) {
+  if (totalEnteredValue > 0 && !isTib) {
     if (isFormalEntry) {
-      mpf = Math.min(schedule.mpfMax, Math.max(schedule.mpfMin, totalEnteredValue * schedule.mpfRate));
-    } else if (worksheet.entryType === "11" || totalEnteredValue <= 2500) {
+      if (mpfDutiableValue > 0) {
+        mpf = Math.min(schedule.mpfMax, Math.max(schedule.mpfMin, mpfDutiableValue * schedule.mpfRate));
+      }
+    } else if (isInformal) {
       mpf = schedule.informalAutomatedFee;
     }
   }
-  const hmf = worksheet.transportMode === "OCEAN" ? totalEnteredValue * schedule.hmfRate : 0;
+
+  let hmf = worksheet.transportMode === "OCEAN" ? totalEnteredValue * schedule.hmfRate : 0;
+  // 19 CFR 24.24(d)(3): HMF is not collected on informal entries when HMF <= $3.00
+  if (isInformal && hmf <= 3) {
+    hmf = 0;
+  }
 
   const round2 = (n: number) => Math.round(n * 100) / 100;
   const rVal = round2(totalEnteredValue);
@@ -451,33 +581,67 @@ export function estimateBrokerageBilling(
 
 export type ExpiryStatus = "OK" | "EXPIRING_SOON" | "EXPIRED" | "MISSING";
 
-export function evaluateDateExpiry(isoDate: string, warnDays = 60, now = new Date()): {
+/**
+ * Pure calendar-date expiry check (no 24-hour Math.ceil(-0) lag or timezone drift).
+ * If expiry date is before local today, returns EXPIRED immediately with negative daysRemaining.
+ */
+export function evaluateDateExpiry(isoDate: string, warnDays = 60, now: Date | string = new Date()): {
   status: ExpiryStatus;
   daysRemaining: number | null;
 } {
   if (!isoDate || !isoDate.trim()) {
     return { status: "MISSING", daysRemaining: null };
   }
-  const target = new Date(`${isoDate.slice(0, 10)}T23:59:59`);
-  if (Number.isNaN(target.getTime())) {
-    return { status: "MISSING", daysRemaining: null };
-  }
-  const diffMs = target.getTime() - now.getTime();
-  const daysRemaining = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+  const m = isoDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return { status: "MISSING", daysRemaining: null };
+
+  const todayStr = typeof now === "string" ? now.slice(0, 10) : toLocalIsoDate(now);
+  const tm = todayStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!tm) return { status: "MISSING", daysRemaining: null };
+
+  const targetUtc = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const todayUtc = Date.UTC(Number(tm[1]), Number(tm[2]) - 1, Number(tm[3]));
+  const daysRemaining = Math.round((targetUtc - todayUtc) / 86_400_000);
+
   if (daysRemaining < 0) return { status: "EXPIRED", daysRemaining };
   if (daysRemaining <= warnDays) return { status: "EXPIRING_SOON", daysRemaining };
   return { status: "OK", daysRemaining };
 }
 
 export interface LineValidationIssue {
+  /** 0 indicates an entry-header level issue */
   lineNo: number;
   severity: "error" | "warn";
   message: string;
 }
 
-export function validateEntryLines(lines: EntryLine[]): LineValidationIssue[] {
+export function validateEntryWorksheet(worksheet: EntryWorksheet): LineValidationIssue[] {
   const issues: LineValidationIssue[] = [];
-  for (const line of lines) {
+  const totalVal = worksheet.lines.reduce((s, l) => s + (Number(l.enteredValue) || 0), 0);
+
+  if (worksheet.portOfEntry && !/^\d{4}$/.test(worksheet.portOfEntry.trim())) {
+    issues.push({
+      lineNo: 0,
+      severity: "warn",
+      message: `Port of Entry "${worksheet.portOfEntry}" should be a 4-digit CBP port code (e.g., 2704).`,
+    });
+  }
+  if (worksheet.entryType === "11" && totalVal > 2500) {
+    issues.push({
+      lineNo: 0,
+      severity: "error",
+      message: `Entry Type 11 (Informal) exceeds $2,500 limit ($${totalVal.toFixed(2)}) — switch to Type 01 Formal.`,
+    });
+  }
+  if (worksheet.entryType !== "03" && worksheet.lines.some((l) => l.flags.includes("ADCVD"))) {
+    issues.push({
+      lineNo: 0,
+      severity: "error",
+      message: "AD/CVD flagged on one or more lines — CBP requires Entry Type 03 (not " + worksheet.entryType + ").",
+    });
+  }
+
+  for (const line of worksheet.lines) {
     if (!isFullHts10(line.htsCode)) {
       issues.push({
         lineNo: line.lineNo,
@@ -520,11 +684,24 @@ export function validateEntryLines(lines: EntryLine[]): LineValidationIssue[] {
         message: "Quantity 1 is zero or blank.",
       });
     }
+    if (line.uom2 && line.quantity2 <= 0) {
+      issues.push({
+        lineNo: line.lineNo,
+        severity: "warn",
+        message: `UOM2 (${line.uom2}) is set, but Quantity 2 is zero.`,
+      });
+    }
     if (!line.manufacturerId) {
       issues.push({
         lineNo: line.lineNo,
         severity: "warn",
         message: "Missing Manufacturer ID (MID) — required for formal entries.",
+      });
+    } else if (!isValidMidFormat(line.manufacturerId)) {
+      issues.push({
+        lineNo: line.lineNo,
+        severity: "error",
+        message: `MID "${line.manufacturerId}" has invalid CBP format (note: Canada must use province code XO/XQ/XC, not CA).`,
       });
     }
     if (
@@ -538,15 +715,34 @@ export function validateEntryLines(lines: EntryLine[]): LineValidationIssue[] {
         message: "Sec 301 flag present for CN origin, but Secondary Ch. 99 HTS is blank.",
       });
     }
-    if (line.flags.includes("ADCVD")) {
+    if (line.flags.includes("ADCVD") && !line.adcvdCaseNo) {
       issues.push({
         lineNo: line.lineNo,
         severity: "warn",
-        message: "AD/CVD flagged — ensure Entry Type 03 and case number are entered in NetCHB.",
+        message: "AD/CVD flagged — enter the 10-digit Commerce AD/CVD case number.",
       });
     }
   }
   return issues;
+}
+
+/** Backwards-compatible wrapper for line-only validation */
+export function validateEntryLines(lines: EntryLine[]): LineValidationIssue[] {
+  return validateEntryWorksheet({
+    id: "",
+    netchbRefNo: "",
+    entryType: "01",
+    entryDate: "",
+    portOfEntry: "",
+    transportMode: "OCEAN",
+    importerId: null,
+    accountId: null,
+    includeIsf: false,
+    includeDisbursement: false,
+    includeMessenger: false,
+    lines,
+    updatedAt: "",
+  });
 }
 
 export interface ComplianceChecklistItem {
@@ -570,13 +766,24 @@ export function buildPreEntryChecklist(
       items.push({ id: "billing-rule", severity: "info", text: `Billing rule: ${account.billingRules}` });
     }
     if (account.achPms) {
-      items.push({ id: "ach-pms", severity: "info", text: "Account uses ACH / Periodic Monthly Statement (do not bill broker disbursement unless authorized)." });
+      items.push({
+        id: "ach-pms",
+        severity: "info",
+        text: "Account uses ACH / Periodic Monthly Statement (do not bill broker disbursement unless authorized).",
+      });
     }
   }
 
   if (importer) {
     for (const flag of importer.importantFlags) {
       items.push({ id: `imp-flag-${flag}`, severity: "critical", text: `IMPORTER ALERT: ${flag}` });
+    }
+    for (const doc of importer.standingDocRequirements || []) {
+      items.push({
+        id: `doc-req-${doc}`,
+        severity: "warn",
+        text: `Standing Doc Requirement: ${doc}`,
+      });
     }
     if (importer.poaStatus !== "ACTIVE") {
       items.push({

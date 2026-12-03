@@ -1,13 +1,15 @@
-import { formatHts, normalizeHts } from "./tariffs";
+import { formatHts, inferDefaultAdditionalDutyPct, normalizeHts, validateImporterNo } from "./tariffs";
 import {
   DEFAULT_FEE_RULES,
   type Account,
+  type AuditEntry,
   type BackupPayloadV1,
   type BackupPayloadV2,
   type EntryLine,
   type EntryWorksheet,
   type HtsRecord,
   type Importer,
+  type PoaStatus,
 } from "./types";
 
 /**
@@ -15,7 +17,7 @@ import {
  * including quoted multi-line cells and escaped quotes ("").
  */
 export function parseDelimited(text: string, delimiter: "," | "\t" = ","): string[][] {
-  const clean = text.replace(/^\uFEFF/, ""); // strip UTF-8 BOM
+  const clean = text.replace(/^\uFEFF/, "");
   const rows: string[][] = [];
   let row: string[] = [];
   let cur = "";
@@ -90,11 +92,13 @@ export const IMPORTER_HEADER_ALIASES: Record<string, string[]> = {
   accountName: ["account", "accountname", "forwarder", "ff", "managedby", "broker"],
   poaStatus: ["poastatus", "status"],
   poaRefNo: ["poaref", "poarefno", "poafile", "poalocation", "poa"],
+  poaSignedDate: ["poasigned", "poasigneddate", "signeddate", "poaeffective", "poaexecuted"],
   poaExpiry: ["expiry", "poaexpiry", "expires", "expiration", "expdate"],
   bondType: ["bondtype", "bond"],
   bondNo: ["bondno", "bondnum", "bondnumber"],
   bondExpiry: ["bondexpiry", "bondexp"],
   defaultPort: ["port", "defaultport", "portofentry"],
+  standingDocRequirements: ["docs", "docreqs", "standingdocs", "standingdocrequirements", "docrequirements", "requireddocs"],
   importantFlags: ["important", "importantflags", "flags", "alerts"],
   importerNotes: ["notes", "importernotes", "comments", "remarks"],
 };
@@ -114,7 +118,7 @@ export const HTS_HEADER_ALIASES: Record<string, string[]> = {
   unit2: ["unit2", "uom2"],
   netchbRefNo: ["netchb", "netchbref", "netchbrefno", "entry", "entryno", "entryref", "ncbref"],
   rulingRef: ["ruling", "rulingref", "cross", "crossruling"],
-  itemNotes: ["notes", "itemnotes", "remarks", "comments"],
+  itemNotes: ["notes", "itemnotes", "remarks", "comments", "htsnotes"],
 };
 
 /**
@@ -144,6 +148,16 @@ export function mapHeaders(
   return map;
 }
 
+function parsePoaStatus(raw: string): PoaStatus | null {
+  const u = (raw || "").trim().toUpperCase();
+  if (!u) return null;
+  if (/REVOK/.test(u)) return "REVOKED";
+  if (/EXPIR/.test(u)) return "EXPIRED";
+  if (/PEND/.test(u)) return "PENDING";
+  if (/ACTIV|VALID|OK/.test(u)) return "ACTIVE";
+  return null;
+}
+
 /** Parse structured or free-text tariff/PGA strings into canonical flag codes */
 export function parseTariffFlags(raw: string): string[] {
   const text = String(raw || "").trim();
@@ -151,7 +165,6 @@ export function parseTariffFlags(raw: string): string[] {
   const upper = text.toUpperCase();
   const out = new Set<string>();
 
-  // First check explicit canonical tokens separated by comma/semicolon/pipe
   for (const tok of upper.split(/[,;|]+/)) {
     const clean = tok.trim().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
     if (!clean) continue;
@@ -166,7 +179,6 @@ export function parseTariffFlags(raw: string): string[] {
     }
   }
 
-  // Also parse human-readable spreadsheet text (e.g. "Sec 232 Steel / List 3 / FDA")
   if (/\bSTEEL\b/.test(upper)) out.add("SEC232_STEEL");
   if (/\bALUM(?:INUM)?\b/.test(upper)) out.add("SEC232_ALUM");
   if (/\bDERIV(?:ATIVE)?\b/.test(upper) && /232|STEEL|ALUM/.test(upper)) out.add("SEC232_DERIV");
@@ -178,7 +190,6 @@ export function parseTariffFlags(raw: string): string[] {
     out.add(m[1] === "4" || m[1] === "4A" ? "SEC301_LIST4A" : `SEC301_LIST${m[1]}`);
   }
 
-  // Agency-specific PGA detection
   let foundSpecificPga = false;
   if (/\bFDA\b/.test(upper)) {
     out.add("PGA_FDA");
@@ -220,7 +231,7 @@ export function parseTariffFlags(raw: string): string[] {
 }
 
 export type ImportTarget = "accounts" | "importers" | "hts";
-export type DuplicateStrategy = "upsert" | "skip";
+export type DuplicateStrategy = "skip" | "upsert";
 
 export interface ImportPreview {
   target: ImportTarget;
@@ -229,16 +240,17 @@ export interface ImportPreview {
   error?: string;
   createCount: number;
   updateCount: number;
+  duplicateCount: number;
   skipCount: number;
   warnings: string[];
-  /** Ready-to-commit normalized payloads */
   accountsToUpsert: Array<{ existingId?: string; data: Omit<Account, "id" | "createdAt" | "updatedAt"> }>;
   importersToUpsert: Array<{
     existingId?: string;
     accountNameHint?: string;
     data: Omit<Importer, "id" | "createdAt" | "updatedAt">;
   }>;
-  htsToCreate: Array<{
+  htsToUpsert: Array<{
+    existingId?: string;
     consigneeNameHint: string;
     data: Omit<HtsRecord, "id" | "createdAt" | "updatedAt">;
   }>;
@@ -250,18 +262,19 @@ export function previewImport(
   existing: { accounts: Account[]; importers: Importer[]; hts: HtsRecord[] },
   options: { multiHtsColumns?: boolean; duplicateStrategy?: DuplicateStrategy } = {},
 ): ImportPreview {
-  const { multiHtsColumns = true, duplicateStrategy = "upsert" } = options;
+  const { multiHtsColumns = true, duplicateStrategy = "skip" } = options;
   const empty: ImportPreview = {
     target,
     headers: [],
     matchedFields: [],
     createCount: 0,
     updateCount: 0,
+    duplicateCount: 0,
     skipCount: 0,
     warnings: [],
     accountsToUpsert: [],
     importersToUpsert: [],
-    htsToCreate: [],
+    htsToUpsert: [],
   };
 
   if (!rawText.trim()) return { ...empty, error: "Nothing to import." };
@@ -301,17 +314,19 @@ export function previewImport(
       }
       const key = name.toLowerCase();
       if (seenInFile.has(key)) {
-        out.skipCount++;
+        out.duplicateCount++;
         out.warnings.push(`Duplicate row in file skipped: "${name}"`);
         continue;
       }
       seenInFile.add(key);
 
       const rawType = cell(r, map.accountType).toUpperCase();
-      const accountType =
-        /DIRECT|CLIENT(?!.*FF)/.test(rawType) && !/FF|FORWARD/.test(rawType)
+      const parsedType = rawType
+        ? /DIRECT|CLIENT(?!.*FF)/.test(rawType) && !/FF|FORWARD/.test(rawType)
           ? "DIRECT_CLIENT"
-          : "FF";
+          : "FF"
+        : null;
+
       const flagsRaw = cell(r, map.importantFlags);
       const importantFlags = flagsRaw
         ? flagsRaw
@@ -322,13 +337,13 @@ export function previewImport(
 
       const match = existingByName.get(key);
       if (match && duplicateStrategy === "skip") {
-        out.skipCount++;
+        out.duplicateCount++;
         continue;
       }
 
       const data: Omit<Account, "id" | "createdAt" | "updatedAt"> = {
         accountName: name,
-        accountType: map.accountType >= 0 ? accountType : match?.accountType || "FF",
+        accountType: parsedType || match?.accountType || "FF",
         accountRefNo: cell(r, map.accountRefNo) || match?.accountRefNo || "",
         folderInfo: cell(r, map.folderInfo) || match?.folderInfo || "",
         importantFlags: importantFlags.length ? importantFlags : match?.importantFlags || [],
@@ -337,6 +352,7 @@ export function previewImport(
         billingRules: cell(r, map.billingRules) || match?.billingRules || "",
         feesSchedule: cell(r, map.feesSchedule) || match?.feesSchedule || "",
         feeRules: match?.feeRules || { ...DEFAULT_FEE_RULES },
+        contacts: match?.contacts || [],
         generalNotes: cell(r, map.generalNotes) || match?.generalNotes || "",
       };
 
@@ -378,14 +394,14 @@ export function previewImport(
       }
       const key = name.toLowerCase();
       if (seenInFile.has(key)) {
-        out.skipCount++;
+        out.duplicateCount++;
         continue;
       }
       seenInFile.add(key);
 
       const match = existingByName.get(key);
       if (match && duplicateStrategy === "skip") {
-        out.skipCount++;
+        out.duplicateCount++;
         continue;
       }
 
@@ -393,6 +409,12 @@ export function previewImport(
       const acct = acctName ? accountsByName.get(acctName.toLowerCase()) : undefined;
       if (acctName && !acct) {
         out.warnings.push(`Account not found: "${acctName}" (consignee "${name}" left unlinked)`);
+      }
+
+      const rawEin = cell(r, map.importerNo);
+      const einCheck = validateImporterNo(rawEin);
+      if (rawEin && !einCheck.valid) {
+        out.warnings.push(`Invalid EIN/IOR "${rawEin}" for "${name}" — verify format.`);
       }
 
       const accountIds = acct
@@ -405,6 +427,12 @@ export function previewImport(
           ? "DIRECT"
           : "THROUGH_FF"
         : match?.poaChannel || "THROUGH_FF";
+
+      const rawPoaStatus = cell(r, map.poaStatus);
+      const parsedStatus = parsePoaStatus(rawPoaStatus);
+      if (rawPoaStatus && !parsedStatus) {
+        out.warnings.push(`Unrecognized POA status "${rawPoaStatus}" for "${name}" — kept existing/ACTIVE.`);
+      }
 
       const rawBond = cell(r, map.bondType).toUpperCase();
       const bondType = rawBond
@@ -423,13 +451,22 @@ export function previewImport(
             .filter(Boolean)
         : match?.importantFlags || [];
 
+      const docsRaw = cell(r, map.standingDocRequirements);
+      const standingDocRequirements = docsRaw
+        ? docsRaw
+            .split(/[;\n]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : match?.standingDocRequirements || [];
+
       const data: Omit<Importer, "id" | "createdAt" | "updatedAt"> = {
         consigneeName: name,
         poaChannel,
         accountIds,
-        importerNo: cell(r, map.importerNo) || match?.importerNo || "",
-        poaStatus: match?.poaStatus || "ACTIVE",
+        importerNo: rawEin ? einCheck.normalized : match?.importerNo || "",
+        poaStatus: parsedStatus || match?.poaStatus || "ACTIVE",
         poaRefNo: cell(r, map.poaRefNo) || match?.poaRefNo || "",
+        poaSignedDate: cell(r, map.poaSignedDate) || match?.poaSignedDate || "",
         poaExpiry: cell(r, map.poaExpiry) || match?.poaExpiry || "",
         poaSigner: match?.poaSigner || "",
         bondType,
@@ -437,6 +474,8 @@ export function previewImport(
         bondSuretyCode: match?.bondSuretyCode || "",
         bondExpiry: cell(r, map.bondExpiry) || match?.bondExpiry || "",
         defaultPort: cell(r, map.defaultPort) || match?.defaultPort || "",
+        contacts: match?.contacts || [],
+        standingDocRequirements,
         importantFlags,
         importerNotes: cell(r, map.importerNotes) || match?.importerNotes || "",
       };
@@ -454,9 +493,16 @@ export function previewImport(
 
   // target === "hts"
   const map = mapHeaders(headers, HTS_HEADER_ALIASES);
+  const mappedIndices = new Set(Object.values(map).filter((i) => i >= 0));
   const normHeads = headers.map(normalizeHeader);
+  // Match only genuine HTS code columns (never HTS Notes / HTS Status / Secondary HTS)
   const htsCols = normHeads
-    .map((h, i) => (/^hts|tariffno|tariffcode/.test(h) && i !== map.secondaryHts ? i : -1))
+    .map((h, i) =>
+      !mappedIndices.has(i) &&
+      (/^(?:hts(?:code|no|num|number|\d+)?|hscode|tariffno|tariffcode)$/.test(h))
+        ? i
+        : -1,
+    )
     .filter((i) => i >= 0);
 
   const matchedFields = [
@@ -476,9 +522,16 @@ export function previewImport(
   }
 
   const importersByName = new Map(existing.importers.map((i) => [i.consigneeName.toLowerCase(), i]));
-  const existingKeys = new Set(
-    existing.hts.map((h) => `${h.importerId || ""}|${h.htsNorm}|${(h.sku || h.itemDesc).toLowerCase()}`),
-  );
+  const importersById = new Map(existing.importers.map((i) => [i.id, i]));
+  const existingByKey = new Map<string, HtsRecord>();
+  for (const h of existing.hts) {
+    const ownerKey = h.importerId
+      ? (importersById.get(h.importerId)?.consigneeName.toLowerCase() || h.importerId)
+      : "";
+    const k = `${ownerKey}|${h.htsNorm}|${(h.sku || h.itemDesc).toLowerCase()}`;
+    existingByKey.set(k, h);
+  }
+  const seenKeys = new Set<string>();
   const newConsignees = new Set<string>();
   const out: ImportPreview = { ...empty, headers, matchedFields };
 
@@ -526,41 +579,54 @@ export function previewImport(
 
     const sku = cell(r, map.sku);
     const itemDesc = cell(r, map.itemDesc);
+    const ownerKey = matchedImp ? matchedImp.consigneeName.toLowerCase() : cname.toLowerCase();
 
     for (const rawCode of chosenCodes) {
       const htsNorm = normalizeHts(rawCode);
-      const dedupeKey = `${matchedImp?.id || ""}|${htsNorm}|${(sku || itemDesc).toLowerCase()}`;
-      if (duplicateStrategy === "skip" && existingKeys.has(dedupeKey)) {
-        out.skipCount++;
+      const dedupeKey = `${ownerKey}|${htsNorm}|${(sku || itemDesc).toLowerCase()}`;
+
+      if (seenKeys.has(dedupeKey)) {
+        out.duplicateCount++;
         continue;
       }
-      existingKeys.add(dedupeKey);
+      seenKeys.add(dedupeKey);
 
-      out.createCount++;
-      out.htsToCreate.push({
-        consigneeNameHint: cname,
-        data: {
-          importerId: matchedImp ? matchedImp.id : null,
-          sku,
-          netchbRefNo: cell(r, map.netchbRefNo),
-          htsCode: formatHts(rawCode),
-          htsNorm,
-          secondaryHts: cell(r, map.secondaryHts),
-          itemDesc,
-          countryOfOrigin: cell(r, map.countryOfOrigin).toUpperCase().slice(0, 2),
-          manufacturerId: cell(r, map.manufacturerId).toUpperCase(),
-          specialProgram: cell(r, map.specialProgram).toUpperCase(),
-          dutyRate: cell(r, map.dutyRate),
-          flags,
-          adcvdCaseNo: cell(r, map.adcvdCaseNo),
-          unit1: unit1.toUpperCase(),
-          unit2: unit2.toUpperCase(),
-          rulingRef: cell(r, map.rulingRef),
-          verifiedBy: "",
-          verifiedAt: "",
-          itemNotes: notes,
-        },
-      });
+      const match = existingByKey.get(dedupeKey);
+      if (match && duplicateStrategy === "skip") {
+        out.duplicateCount++;
+        continue;
+      }
+
+      const data: Omit<HtsRecord, "id" | "createdAt" | "updatedAt"> = {
+        importerId: matchedImp ? matchedImp.id : match?.importerId ?? null,
+        sku: sku || match?.sku || "",
+        netchbRefNo: cell(r, map.netchbRefNo) || match?.netchbRefNo || "",
+        htsCode: formatHts(rawCode),
+        htsNorm,
+        secondaryHts: cell(r, map.secondaryHts) || match?.secondaryHts || "",
+        itemDesc: itemDesc || match?.itemDesc || "",
+        countryOfOrigin:
+          cell(r, map.countryOfOrigin).toUpperCase().slice(0, 2) || match?.countryOfOrigin || "",
+        manufacturerId: cell(r, map.manufacturerId).toUpperCase() || match?.manufacturerId || "",
+        specialProgram: cell(r, map.specialProgram).toUpperCase() || match?.specialProgram || "",
+        dutyRate: cell(r, map.dutyRate) || match?.dutyRate || "",
+        flags: flags.length ? flags : match?.flags || [],
+        adcvdCaseNo: cell(r, map.adcvdCaseNo) || match?.adcvdCaseNo || "",
+        unit1: unit1.toUpperCase() || match?.unit1 || "",
+        unit2: unit2.toUpperCase() || match?.unit2 || "",
+        rulingRef: cell(r, map.rulingRef) || match?.rulingRef || "",
+        verifiedBy: match?.verifiedBy || "",
+        verifiedAt: match?.verifiedAt || "",
+        itemNotes: notes || match?.itemNotes || "",
+      };
+
+      if (match) {
+        out.updateCount++;
+        out.htsToUpsert.push({ existingId: match.id, consigneeNameHint: cname, data });
+      } else {
+        out.createCount++;
+        out.htsToUpsert.push({ consigneeNameHint: cname, data });
+      }
     }
   }
 
@@ -620,7 +686,6 @@ export function parseInvoiceAndMatchPrecedent(
     const rawHts = cell(r, map.htsCode);
     if (!desc && !sku && !rawHts) return;
 
-    // 1. Exact SKU match -> 2. Exact HTS match -> 3. Token overlap on description
     let best: HtsRecord | undefined;
     if (sku) {
       best = precedent.find((h) => h.sku && h.sku.toLowerCase() === sku.toLowerCase());
@@ -647,6 +712,8 @@ export function parseInvoiceAndMatchPrecedent(
     }
 
     if (best) matchedCount++;
+    const coo = (cell(r, map.coo) || best?.countryOfOrigin || "").toUpperCase().slice(0, 2);
+    const lineFlags = best ? [...best.flags] : [];
 
     lines.push({
       id: crypto.randomUUID(),
@@ -657,7 +724,7 @@ export function parseInvoiceAndMatchPrecedent(
       secondaryHts: best?.secondaryHts || "",
       description: desc || best?.itemDesc || "",
       enteredValue: parseNum(cell(r, map.value)),
-      countryOfOrigin: (cell(r, map.coo) || best?.countryOfOrigin || "").toUpperCase().slice(0, 2),
+      countryOfOrigin: coo,
       manufacturerId: (cell(r, map.mid) || best?.manufacturerId || "").toUpperCase(),
       quantity1: parseNum(cell(r, map.qty1)),
       uom1: (cell(r, map.uom1) || best?.unit1 || "").toUpperCase(),
@@ -666,8 +733,9 @@ export function parseInvoiceAndMatchPrecedent(
       grossWeightKg: parseNum(cell(r, map.weight)),
       specialProgram: best?.specialProgram || "",
       dutyRate: best?.dutyRate || "",
-      additionalDutyPct: 0,
-      flags: best ? [...best.flags] : [],
+      additionalDutyPct: inferDefaultAdditionalDutyPct(lineFlags, coo),
+      adcvdCaseNo: best?.adcvdCaseNo || "",
+      flags: lineFlags,
       matchedHtsId: best?.id || null,
       notes: best?.itemNotes || "",
     });
@@ -676,8 +744,12 @@ export function parseInvoiceAndMatchPrecedent(
   return { lines, matchedCount };
 }
 
+/** RFC-4180 CSV escape with Excel formula-injection neutralization */
 function csvEscape(v: unknown): string {
-  const s = String(v ?? "");
+  let s = String(v ?? "");
+  if (/^[=+\-@\t\r]/.test(s) && !/^-\d+(?:\.\d+)?$/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }
@@ -689,11 +761,16 @@ export function toCsv(headers: string[], rows: unknown[][]): string {
 }
 
 /** Export entry lines in Descartes NetCHB ABI-aligned CSV layout */
-export function exportNetChbCsv(worksheet: EntryWorksheet): string {
+export function exportNetChbCsv(worksheet: EntryWorksheet, importer?: Importer): string {
   const headers = [
     "Broker-Reference-No",
     "Entry-Type",
+    "Entry-Date",
     "Port-of-Entry",
+    "Transport-Mode",
+    "Importer-No",
+    "Bond-Type",
+    "Bond-No",
     "Line-No",
     "Invoice-No",
     "SKU",
@@ -710,12 +787,19 @@ export function exportNetChbCsv(worksheet: EntryWorksheet): string {
     "Gross-Weight",
     "Special-Program",
     "Duty-Rate",
+    "Additional-Duty-Pct",
+    "ADCVD-Case-No",
     "Flags",
   ];
   const rows = worksheet.lines.map((l) => [
     worksheet.netchbRefNo,
     worksheet.entryType,
+    worksheet.entryDate,
     worksheet.portOfEntry,
+    worksheet.transportMode,
+    importer?.importerNo || "",
+    importer?.bondType || "",
+    importer?.bondNo || "",
     l.lineNo,
     l.invoiceNo,
     l.sku,
@@ -732,124 +816,197 @@ export function exportNetChbCsv(worksheet: EntryWorksheet): string {
     l.grossWeightKg || "",
     l.specialProgram,
     l.dutyRate,
+    l.additionalDutyPct || "",
+    l.adcvdCaseNo || "",
     l.flags.join("; "),
   ]);
   return toCsv(headers, rows);
 }
 
+const str = (v: unknown, fallback = "") => (typeof v === "string" ? v : fallback);
+
 /**
  * Normalizes either a v2 UUID BackupPayload OR a legacy v1 integer-ID BackupPayload
- * while preserving 100% of account <-> importer <-> hts foreign-key links.
+ * defensively (never crashes on missing fields) while preserving 100% of foreign-key links + audit trail.
  */
-export function normalizeBackupPayload(
-  raw: BackupPayloadV2 | BackupPayloadV1,
-): { accounts: Account[]; importers: Importer[]; hts: HtsRecord[]; sourceVersion: number } {
+export function normalizeBackupPayload(raw: BackupPayloadV2 | BackupPayloadV1): {
+  accounts: Account[];
+  importers: Importer[];
+  hts: HtsRecord[];
+  audit: AuditEntry[];
+  sourceVersion: number;
+} {
   const now = new Date().toISOString();
-  if (raw._meta?.version === 2) {
+  if (raw && raw._meta?.version === 2) {
     const v2 = raw as BackupPayloadV2;
     return {
       sourceVersion: 2,
-      accounts: (v2.accounts || []).map((a) => ({
-        ...a,
-        id: a.id || crypto.randomUUID(),
+      accounts: (Array.isArray(v2.accounts) ? v2.accounts : []).map((a) => ({
+        id: str(a.id) || crypto.randomUUID(),
+        accountName: str(a.accountName, "Unnamed Account"),
+        accountType: a.accountType === "DIRECT_CLIENT" ? "DIRECT_CLIENT" : "FF",
+        accountRefNo: str(a.accountRefNo),
+        folderInfo: str(a.folderInfo),
+        importantFlags: Array.isArray(a.importantFlags) ? a.importantFlags.map(String) : [],
+        billingEmail: str(a.billingEmail),
+        achPms: Boolean(a.achPms),
+        billingRules: str(a.billingRules),
+        feesSchedule: str(a.feesSchedule),
         feeRules: { ...DEFAULT_FEE_RULES, ...(a.feeRules || {}) },
-        importantFlags: Array.isArray(a.importantFlags) ? a.importantFlags : [],
+        contacts: Array.isArray(a.contacts) ? a.contacts : [],
+        generalNotes: str(a.generalNotes),
+        createdAt: str(a.createdAt, now),
+        updatedAt: str(a.updatedAt, now),
       })),
-      importers: (v2.importers || []).map((i) => ({
-        ...i,
-        id: i.id || crypto.randomUUID(),
-        accountIds: Array.isArray(i.accountIds) ? i.accountIds : [],
-        importantFlags: Array.isArray(i.importantFlags) ? i.importantFlags : [],
+      importers: (Array.isArray(v2.importers) ? v2.importers : []).map((i) => ({
+        id: str(i.id) || crypto.randomUUID(),
+        consigneeName: str(i.consigneeName, "Unnamed Consignee"),
+        poaChannel: i.poaChannel === "DIRECT" ? "DIRECT" : "THROUGH_FF",
+        accountIds: Array.isArray(i.accountIds) ? i.accountIds.map(String) : [],
+        importerNo: str(i.importerNo),
+        poaStatus: parsePoaStatus(str(i.poaStatus)) || "ACTIVE",
+        poaRefNo: str(i.poaRefNo),
+        poaSignedDate: str(i.poaSignedDate),
+        poaExpiry: str(i.poaExpiry),
+        poaSigner: str(i.poaSigner),
+        bondType: i.bondType === "SINGLE" || i.bondType === "NONE" ? i.bondType : "CONTINUOUS",
+        bondNo: str(i.bondNo),
+        bondSuretyCode: str(i.bondSuretyCode),
+        bondExpiry: str(i.bondExpiry),
+        defaultPort: str(i.defaultPort),
+        contacts: Array.isArray(i.contacts) ? i.contacts : [],
+        standingDocRequirements: Array.isArray(i.standingDocRequirements)
+          ? i.standingDocRequirements.map(String)
+          : [],
+        importantFlags: Array.isArray(i.importantFlags) ? i.importantFlags.map(String) : [],
+        importerNotes: str(i.importerNotes),
+        createdAt: str(i.createdAt, now),
+        updatedAt: str(i.updatedAt, now),
       })),
-      hts: (v2.hts || []).map((h) => ({
-        ...h,
-        id: h.id || crypto.randomUUID(),
-        htsNorm: h.htsNorm || normalizeHts(h.htsCode),
-        flags: Array.isArray(h.flags) ? h.flags : [],
-      })),
+      hts: (Array.isArray(v2.hts) ? v2.hts : []).map((h) => {
+        const htsCode = str(h.htsCode);
+        return {
+          id: str(h.id) || crypto.randomUUID(),
+          importerId: typeof h.importerId === "string" ? h.importerId : null,
+          sku: str(h.sku),
+          netchbRefNo: str(h.netchbRefNo),
+          htsCode,
+          htsNorm: str(h.htsNorm) || normalizeHts(htsCode),
+          secondaryHts: str(h.secondaryHts),
+          itemDesc: str(h.itemDesc),
+          countryOfOrigin: str(h.countryOfOrigin),
+          manufacturerId: str(h.manufacturerId),
+          specialProgram: str(h.specialProgram),
+          dutyRate: str(h.dutyRate),
+          flags: Array.isArray(h.flags) ? h.flags.map(String) : [],
+          adcvdCaseNo: str(h.adcvdCaseNo),
+          unit1: str(h.unit1),
+          unit2: str(h.unit2),
+          rulingRef: str(h.rulingRef),
+          verifiedBy: str(h.verifiedBy),
+          verifiedAt: str(h.verifiedAt),
+          itemNotes: str(h.itemNotes),
+          createdAt: str(h.createdAt, now),
+          updatedAt: str(h.updatedAt, now),
+        };
+      }),
+      audit: Array.isArray(v2.audit)
+        ? v2.audit.map((e) => ({
+            id: str(e.id) || crypto.randomUUID(),
+            timestamp: str(e.timestamp, now),
+            actor: str(e.actor, "Restored Backup"),
+            action: e.action || "UPDATE",
+            entityType: e.entityType || "system",
+            entityId: str(e.entityId),
+            summary: str(e.summary),
+          }))
+        : [],
     };
   }
 
-  // Legacy v1 integer-ID remapping
-  const v1 = raw as BackupPayloadV1;
+  const v1 = (raw || {}) as BackupPayloadV1;
   const acctIdMap = new Map<number, string>();
   const impIdMap = new Map<number, string>();
 
-  const accounts: Account[] = (v1.accounts || []).map((a) => {
+  const accounts: Account[] = (Array.isArray(v1.accounts) ? v1.accounts : []).map((a) => {
     const id = crypto.randomUUID();
     if (typeof a.id === "number") acctIdMap.set(a.id, id);
     return {
       id,
-      accountName: a.account_name || "Unnamed Account",
+      accountName: str(a.account_name, "Unnamed Account"),
       accountType: a.account_type === "DIRECT_CLIENT" ? "DIRECT_CLIENT" : "FF",
-      accountRefNo: a.account_ref_no || "",
-      folderInfo: a.folder_info || "",
-      importantFlags: Array.isArray(a.important_flags) ? a.important_flags : [],
+      accountRefNo: str(a.account_ref_no),
+      folderInfo: str(a.folder_info),
+      importantFlags: Array.isArray(a.important_flags) ? a.important_flags.map(String) : [],
       billingEmail: "",
       achPms: false,
-      billingRules: a.billing_rules || "",
-      feesSchedule: a.fees_schedule || "",
+      billingRules: str(a.billing_rules),
+      feesSchedule: str(a.fees_schedule),
       feeRules: { ...DEFAULT_FEE_RULES },
-      generalNotes: a.general_notes || "",
-      createdAt: a.created_at || now,
-      updatedAt: a.updated_at || now,
+      contacts: [],
+      generalNotes: str(a.general_notes),
+      createdAt: str(a.created_at, now),
+      updatedAt: str(a.updated_at, now),
     };
   });
 
-  const importers: Importer[] = (v1.importers || []).map((i) => {
+  const importers: Importer[] = (Array.isArray(v1.importers) ? v1.importers : []).map((i) => {
     const id = crypto.randomUUID();
     if (typeof i.id === "number") impIdMap.set(i.id, id);
     const mappedAcctId = typeof i.account_id === "number" ? acctIdMap.get(i.account_id) : undefined;
     return {
       id,
-      consigneeName: i.consignee_name || "Unnamed Consignee",
+      consigneeName: str(i.consignee_name, "Unnamed Consignee"),
       poaChannel: i.poa_channel === "DIRECT" ? "DIRECT" : "THROUGH_FF",
       accountIds: mappedAcctId ? [mappedAcctId] : [],
-      importerNo: i.importer_no || "",
+      importerNo: str(i.importer_no),
       poaStatus: "ACTIVE",
-      poaRefNo: i.poa_ref_no || "",
-      poaExpiry: i.poa_expiry || "",
+      poaRefNo: str(i.poa_ref_no),
+      poaSignedDate: "",
+      poaExpiry: str(i.poa_expiry),
       poaSigner: "",
       bondType: "CONTINUOUS",
       bondNo: "",
       bondSuretyCode: "",
       bondExpiry: "",
       defaultPort: "",
-      importantFlags: Array.isArray(i.important_flags) ? i.important_flags : [],
-      importerNotes: i.importer_notes || "",
-      createdAt: i.created_at || now,
-      updatedAt: i.updated_at || now,
+      contacts: [],
+      standingDocRequirements: [],
+      importantFlags: Array.isArray(i.important_flags) ? i.important_flags.map(String) : [],
+      importerNotes: str(i.importer_notes),
+      createdAt: str(i.created_at, now),
+      updatedAt: str(i.updated_at, now),
     };
   });
 
-  const hts: HtsRecord[] = (v1.hts || []).map((h) => {
+  const hts: HtsRecord[] = (Array.isArray(v1.hts) ? v1.hts : []).map((h) => {
     const mappedImpId = typeof h.importer_id === "number" ? impIdMap.get(h.importer_id) || null : null;
-    const htsCode = h.hts_code || "";
+    const htsCode = str(h.hts_code);
     return {
       id: crypto.randomUUID(),
       importerId: mappedImpId,
       sku: "",
-      netchbRefNo: h.netchb_ref_no || "",
+      netchbRefNo: str(h.netchb_ref_no),
       htsCode,
-      htsNorm: h.hts_norm || normalizeHts(htsCode),
+      htsNorm: str(h.hts_norm) || normalizeHts(htsCode),
       secondaryHts: "",
-      itemDesc: h.item_desc || "",
+      itemDesc: str(h.item_desc),
       countryOfOrigin: "",
       manufacturerId: "",
       specialProgram: "",
       dutyRate: "",
-      flags: Array.isArray(h.flags) ? h.flags : [],
+      flags: Array.isArray(h.flags) ? h.flags.map(String) : [],
       adcvdCaseNo: "",
-      unit1: h.unit_1 || "",
-      unit2: h.unit_2 || "",
+      unit1: str(h.unit_1),
+      unit2: str(h.unit_2),
       rulingRef: "",
       verifiedBy: "",
       verifiedAt: "",
-      itemNotes: h.item_notes || "",
-      createdAt: h.created_at || now,
-      updatedAt: h.updated_at || now,
+      itemNotes: str(h.item_notes),
+      createdAt: str(h.created_at, now),
+      updatedAt: str(h.updated_at, now),
     };
   });
 
-  return { sourceVersion: 1, accounts, importers, hts };
+  return { sourceVersion: 1, accounts, importers, hts, audit: [] };
 }

@@ -43,9 +43,11 @@ export function DataHubView({
   const [target, setTarget] = useState<ImportTarget>("accounts");
   const [rawText, setRawText] = useState("");
   const [multiHts, setMultiHts] = useState(true);
-  const [dupStrategy, setDupStrategy] = useState<DuplicateStrategy>("upsert");
+  const [dupStrategy, setDupStrategy] = useState<DuplicateStrategy>("skip");
   const [restoreMode, setRestoreMode] = useState<RestoreMode>("merge");
   const [importing, setImporting] = useState(false);
+  const [wipeModalOpen, setWipeModalOpen] = useState(false);
+  const [wipeInput, setWipeInput] = useState("");
 
   const csvFileRef = useRef<HTMLInputElement>(null);
   const jsonFileRef = useRef<HTMLInputElement>(null);
@@ -74,7 +76,11 @@ export function DataHubView({
     try {
       const res = await onCommitImport(preview);
       setRawText("");
-      onNotify(`Imported ${target}: ${res.created} created, ${res.updated} updated.`);
+      onNotify(
+        `Imported ${target}: ${res.created} new, ${res.updated} updated${
+          preview.duplicateCount ? `, ${preview.duplicateCount} duplicate(s) skipped` : ""
+        }.`,
+      );
     } finally {
       setImporting(false);
     }
@@ -95,7 +101,7 @@ export function DataHubView({
     a.download = `brokerage-desk-v2-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    onNotify("Exported full v2 JSON backup with UUID relationships.");
+    onNotify("Exported full v2 JSON backup with UUID relationships & audit trail.");
   };
 
   const handleJsonUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -112,6 +118,13 @@ export function DataHubView({
     } finally {
       e.target.value = "";
     }
+  };
+
+  const confirmWipe = async () => {
+    if (wipeInput.trim() !== "WIPE") return;
+    setWipeModalOpen(false);
+    setWipeInput("");
+    await onWipeAll();
   };
 
   return (
@@ -135,7 +148,7 @@ export function DataHubView({
         </div>
         <p className="hint" style={{ marginTop: 0 }}>
           Auto-detects tabs (Excel copy/paste) or commas (CSV), preserves multi-line quoted cells, prevents column
-          collisions, and previews every create/update before touching your database.
+          collisions, skips rows already on file by default, and previews every create/update/duplicate before saving.
         </p>
 
         <div className="toolbar">
@@ -152,12 +165,12 @@ export function DataHubView({
 
           <select
             className="input"
-            style={{ maxWidth: 270 }}
+            style={{ maxWidth: 280 }}
             value={dupStrategy}
             onChange={(e) => setDupStrategy(e.target.value as DuplicateStrategy)}
           >
+            <option value="skip">Duplicates: Skip rows already on file</option>
             <option value="upsert">Duplicates: Update existing (Upsert)</option>
-            <option value="skip">Duplicates: Skip existing rows</option>
           </select>
 
           {target === "hts" && (
@@ -193,8 +206,9 @@ export function DataHubView({
               <div className="banner info">
                 <div style={{ width: "100%" }}>
                   <strong>
-                    Dry-Run Preview: {preview.createCount} to create · {preview.updateCount} to update ·{" "}
-                    {preview.skipCount} skipped
+                    Dry-Run Preview: {preview.createCount} new · {preview.updateCount} updated ·{" "}
+                    {preview.duplicateCount} duplicate{preview.duplicateCount === 1 ? "" : "s"}
+                    {preview.skipCount > 0 ? ` · ${preview.skipCount} blank skipped` : ""}
                   </strong>
                   <div className="hint" style={{ marginTop: 4 }}>
                     Matched fields: <code className="mono">{preview.matchedFields.join(", ") || "none"}</code>
@@ -236,7 +250,7 @@ export function DataHubView({
             </h3>
           </div>
           <p className="hint" style={{ marginTop: 0 }}>
-            All records use immutable UUIDs so backups preserve 100% of Account ↔ Consignee ↔ HTS links.
+            All records use immutable UUIDs so backups preserve 100% of Account ↔ Consignee ↔ HTS links and Activity history.
             Legacy Brokerage Desk v1 JSON exports are automatically remapped cleanly on restore.
           </p>
           <div className="toolbar" style={{ marginBottom: 10 }}>
@@ -278,22 +292,76 @@ export function DataHubView({
 
         <div className="card">
           <div className="card-header">
-            <h3>Demo Dataset &amp; Reset</h3>
+            <h3>Demo Dataset &amp; Danger Zone</h3>
           </div>
           <p className="hint" style={{ marginTop: 0 }}>
-            Loads 2 accounts (with structured fee schedules), 3 POA importers (including an expiring POA / STB alert),
-            and 4 rich HTS precedent lines (Sec 232, Sec 301, Lacey Act, MID, Ch. 99).
+            Loads 2 accounts (with contacts &amp; fee schedules), 3 POA importers (with signed dates, standing doc reqs,
+            and an expiring POA alert), and 4 HTS precedent lines. Re-clicking skips if already loaded.
           </p>
           <div className="toolbar" style={{ marginBottom: 0 }}>
             <button type="button" className="btn btn-ghost" onClick={onSeedDemo}>
               <Sparkles size={14} /> Load Demo Dataset
             </button>
-            <button type="button" className="btn btn-danger" onClick={onWipeAll}>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => {
+                setWipeInput("");
+                setWipeModalOpen(true);
+              }}
+            >
               <Trash2 size={14} /> Wipe Everything
             </button>
           </div>
         </div>
       </div>
+
+      {/* Type WIPE safety modal */}
+      {wipeModalOpen && (
+        <div
+          className="mask"
+          onClick={() => setWipeModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm database wipe"
+        >
+          <div className="modal modal-sm" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>Wipe All Local Data</h2>
+            </div>
+            <div className="banner bad">
+              <div>
+                This permanently deletes all Accounts, POA Importers, HTS Precedent, active entry drafts, and custom CBP fee overrides. Export a JSON backup first.
+              </div>
+            </div>
+            <div className="field">
+              <label>
+                Type <span className="mono">WIPE</span> to confirm
+              </label>
+              <input
+                className="input mono"
+                autoFocus
+                value={wipeInput}
+                onChange={(e) => setWipeInput(e.target.value)}
+                placeholder="WIPE"
+              />
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-ghost" onClick={() => setWipeModalOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={wipeInput.trim() !== "WIPE"}
+                onClick={confirmWipe}
+              >
+                Permanently Wipe Database
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

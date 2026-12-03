@@ -1,5 +1,5 @@
-import { Download, Pencil, Plus, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Check, Copy, Download, Pencil, Plus, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toCsv } from "../domain/parsers";
 import { evaluateDateExpiry, isFullHts10, normalizeHts } from "../domain/tariffs";
 import type { Account, HtsRecord, Importer } from "../domain/types";
@@ -73,6 +73,7 @@ export function AccountsView({
   onDelete: (acct: Account) => void;
 }) {
   const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [filter]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -88,8 +89,8 @@ export function AccountsView({
 
   const exportCsv = () => {
     const csv = toCsv(
-      ["Account Name", "Type", "Ref#", "Folder", "Billing Email", "ACH/PMS", "Important Flags", "Billing Rules", "Fees Schedule", "Notes"],
-      accounts.map((a) => [
+      ["Account Name", "Type", "Ref#", "Folder", "Billing Email", "ACH/PMS", "Important Flags", "Billing Rules", "Fees Schedule", "Contacts", "Notes"],
+      filtered.map((a) => [
         a.accountName,
         a.accountType,
         a.accountRefNo,
@@ -99,6 +100,7 @@ export function AccountsView({
         a.importantFlags.join("; "),
         a.billingRules,
         a.feesSchedule,
+        (a.contacts || []).map((c) => `${c.name} <${c.email}>`).join("; "),
         a.generalNotes,
       ]),
     );
@@ -113,8 +115,8 @@ export function AccountsView({
         </button>
         <span className="muted">Freight forwarders and direct clients — billing rules &amp; fee schedules live here once.</span>
         <div className="spacer" />
-        <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} disabled={!accounts.length}>
-          <Download size={14} /> Export CSV
+        <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} disabled={!filtered.length}>
+          <Download size={14} /> {filter.trim() ? `Export Filtered (${filtered.length})` : "Export CSV"}
         </button>
       </div>
 
@@ -215,6 +217,7 @@ export function ImportersView({
   onOpenLookup: (importerId: string) => void;
 }) {
   const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [filter]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -233,18 +236,35 @@ export function ImportersView({
 
   const exportCsv = () => {
     const csv = toCsv(
-      ["Consignee", "EIN/IOR", "Channel", "Managed By", "POA Status", "POA Ref", "POA Expiry", "Bond Type", "Bond #", "Default Port", "Flags", "Notes"],
-      importers.map((i) => [
+      [
+        "Consignee",
+        "EIN/IOR",
+        "Channel",
+        "Managed By",
+        "POA Status",
+        "POA Signed",
+        "POA Ref",
+        "POA Expiry",
+        "Bond Type",
+        "Bond #",
+        "Default Port",
+        "Standing Docs",
+        "Flags",
+        "Notes",
+      ],
+      filtered.map((i) => [
         i.consigneeName,
         i.importerNo,
         i.poaChannel,
         i.accountIds.map((id) => accounts.find((a) => a.id === id)?.accountName).filter(Boolean).join("; "),
         i.poaStatus,
+        i.poaSignedDate,
         i.poaRefNo,
         i.poaExpiry,
         i.bondType,
         i.bondNo,
         i.defaultPort,
+        (i.standingDocRequirements || []).join("; "),
         i.importantFlags.join("; "),
         i.importerNotes,
       ]),
@@ -260,8 +280,8 @@ export function ImportersView({
         </button>
         <span className="muted">Consignees with POA &amp; Bond profiles. Supports linking multiple forwarders.</span>
         <div className="spacer" />
-        <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} disabled={!importers.length}>
-          <Download size={14} /> Export CSV
+        <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} disabled={!filtered.length}>
+          <Download size={14} /> {filter.trim() ? `Export Filtered (${filtered.length})` : "Export CSV"}
         </button>
       </div>
 
@@ -287,7 +307,7 @@ export function ImportersView({
                     .map((id) => accounts.find((a) => a.id === id)?.accountName)
                     .filter(Boolean);
                   const htsCount = hts.filter((h) => h.importerId === i.id).length;
-                  const poaExp = evaluateDateExpiry(i.poaExpiry);
+                  const poaExp = evaluateDateExpiry(i.poaExpiry, 60);
                   return (
                     <tr key={i.id}>
                       <td>
@@ -323,7 +343,10 @@ export function ImportersView({
                         {poaExp.status === "EXPIRING_SOON" && (
                           <span className="pill warn">{poaExp.daysRemaining}d left</span>
                         )}
-                        <div className="hint mono">{i.poaExpiry || i.poaRefNo || "—"}</div>
+                        <div className="hint mono">
+                          {i.poaSignedDate ? `Signed ${i.poaSignedDate} · ` : ""}
+                          {i.poaExpiry ? `Exp ${i.poaExpiry}` : i.poaRefNo || "—"}
+                        </div>
                       </td>
                       <td>
                         <span className={`pill ${i.bondType === "CONTINUOUS" ? "teal" : i.bondType === "SINGLE" ? "warn" : "bad"}`}>
@@ -366,6 +389,7 @@ export function HtsReferenceView({
   onEdit,
   onDelete,
   onAddToEntry,
+  onCopyHts,
 }: {
   importers: Importer[];
   hts: HtsRecord[];
@@ -374,8 +398,11 @@ export function HtsReferenceView({
   onEdit: (rec: HtsRecord) => void;
   onDelete: (rec: HtsRecord) => void;
   onAddToEntry: (rec: HtsRecord, imp?: Importer) => void;
+  onCopyHts: (code: string) => void;
 }) {
   const [page, setPage] = useState(0);
+  const [copiedId, setCopiedId] = useState("");
+  useEffect(() => setPage(0), [filter]);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -407,7 +434,7 @@ export function HtsReferenceView({
   const exportCsv = () => {
     const csv = toCsv(
       ["Consignee", "SKU", "HTS Code", "Secondary Ch.99", "Description", "COO", "MID", "SPI", "Duty Rate", "Flags", "AD/CVD Case", "Unit1", "Unit2", "NetCHB Ref", "CROSS Ruling", "Notes"],
-      hts.map((h) => [
+      filtered.map((h) => [
         importers.find((i) => i.id === h.importerId)?.consigneeName || "",
         h.sku,
         h.htsCode,
@@ -429,16 +456,22 @@ export function HtsReferenceView({
     downloadCsv(`brokerage-hts-reference-${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
 
+  const handleCopy = (id: string, code: string) => {
+    onCopyHts(code);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((prev) => (prev === id ? "" : prev)), 1500);
+  };
+
   return (
     <div>
       <div className="toolbar">
         <button type="button" className="btn btn-primary" onClick={onNew}>
           <Plus size={15} /> New HTS Line
         </button>
-        <span className="muted">Classification precedent library with COO, MID, Ch. 99 secondary tariffs, and PGA flags.</span>
+        <span className="muted">Classification precedent library (click any HTS code to copy).</span>
         <div className="spacer" />
-        <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} disabled={!hts.length}>
-          <Download size={14} /> Export CSV
+        <button type="button" className="btn btn-ghost btn-sm" onClick={exportCsv} disabled={!filtered.length}>
+          <Download size={14} /> {filter.trim() ? `Export Filtered (${filtered.length})` : "Export CSV"}
         </button>
       </div>
 
@@ -466,7 +499,15 @@ export function HtsReferenceView({
                   return (
                     <tr key={h.id}>
                       <td className="mono">
-                        <strong>{h.htsCode}</strong>
+                        <button
+                          type="button"
+                          className="copy-code-btn mono"
+                          title="Click to copy HTS code"
+                          onClick={() => handleCopy(h.id, h.htsCode)}
+                        >
+                          <strong>{h.htsCode}</strong>
+                          {copiedId === h.id ? <Check size={12} style={{ color: "var(--ok)" }} /> : <Copy size={11} className="muted" />}
+                        </button>
                         {!isFullHts10(h.htsCode) && <span className="pill warn">Not 10d</span>}
                         {h.secondaryHts && <div className="hint">+ {h.secondaryHts}</div>}
                       </td>

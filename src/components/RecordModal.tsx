@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatHts, validateImporterNo } from "../domain/tariffs";
 import {
@@ -6,6 +6,7 @@ import {
   type Account,
   type AccountType,
   type BondType,
+  type Contact,
   type FeeRules,
   type HtsRecord,
   type Importer,
@@ -19,6 +20,63 @@ export type ModalState =
   | { kind: "importer"; record?: Importer }
   | { kind: "hts"; record?: HtsRecord; presetImporterId?: string; presetDraft?: Partial<HtsRecord> }
   | null;
+
+function ContactsEditor({
+  contacts,
+  onChange,
+}: {
+  contacts: Contact[];
+  onChange: (next: Contact[]) => void;
+}) {
+  const addRow = () => onChange([...contacts, { name: "", role: "", email: "", phone: "" }]);
+  const updateRow = (idx: number, patch: Partial<Contact>) =>
+    onChange(contacts.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
+  const removeRow = (idx: number) => onChange(contacts.filter((_, i) => i !== idx));
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+      {contacts.map((c, idx) => (
+        <div
+          key={idx}
+          style={{ display: "grid", gridTemplateColumns: "1.1fr 0.9fr 1.2fr 0.9fr auto", gap: 6, alignItems: "center" }}
+        >
+          <input
+            className="input input-sm"
+            value={c.name}
+            onChange={(e) => updateRow(idx, { name: e.target.value })}
+            placeholder="Name"
+          />
+          <input
+            className="input input-sm"
+            value={c.role}
+            onChange={(e) => updateRow(idx, { role: e.target.value })}
+            placeholder="Role (Ops / AP)"
+          />
+          <input
+            className="input input-sm mono"
+            value={c.email}
+            onChange={(e) => updateRow(idx, { email: e.target.value })}
+            placeholder="email@example.com"
+          />
+          <input
+            className="input input-sm mono"
+            value={c.phone}
+            onChange={(e) => updateRow(idx, { phone: e.target.value })}
+            placeholder="Phone"
+          />
+          <button type="button" className="btn btn-danger btn-sm" onClick={() => removeRow(idx)} title="Remove contact">
+            <Trash2 size={12} />
+          </button>
+        </div>
+      ))}
+      <div>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={addRow}>
+          <Plus size={12} /> Add Contact
+        </button>
+      </div>
+    </div>
+  );
+}
 
 export function RecordModal({
   modal,
@@ -54,6 +112,7 @@ export function RecordModal({
   const [billingRules, setBillingRules] = useState("");
   const [feesSchedule, setFeesSchedule] = useState("");
   const [feeRules, setFeeRules] = useState<FeeRules>({ ...DEFAULT_FEE_RULES });
+  const [acctContacts, setAcctContacts] = useState<Contact[]>([]);
   const [generalNotes, setGeneralNotes] = useState("");
 
   // Importer fields
@@ -63,6 +122,7 @@ export function RecordModal({
   const [importerNo, setImporterNo] = useState("");
   const [poaStatus, setPoaStatus] = useState<PoaStatus>("ACTIVE");
   const [poaRefNo, setPoaRefNo] = useState("");
+  const [poaSignedDate, setPoaSignedDate] = useState("");
   const [poaExpiry, setPoaExpiry] = useState("");
   const [poaSigner, setPoaSigner] = useState("");
   const [bondType, setBondType] = useState<BondType>("CONTINUOUS");
@@ -70,6 +130,8 @@ export function RecordModal({
   const [bondSuretyCode, setBondSuretyCode] = useState("");
   const [bondExpiry, setBondExpiry] = useState("");
   const [defaultPort, setDefaultPort] = useState("");
+  const [impContacts, setImpContacts] = useState<Contact[]>([]);
+  const [standingDocsText, setStandingDocsText] = useState("");
   const [impFlagsText, setImpFlagsText] = useState("");
   const [importerNotes, setImporterNotes] = useState("");
 
@@ -101,12 +163,13 @@ export function RecordModal({
       setAccountType(r?.accountType || "FF");
       setAccountRefNo(r?.accountRefNo || "");
       setFolderInfo(r?.folderInfo || "");
-      setImportantFlagsText((r?.importantFlags || []).join(", "));
+      setImportantFlagsText((r?.importantFlags || []).join("; "));
       setBillingEmail(r?.billingEmail || "");
       setAchPms(Boolean(r?.achPms));
       setBillingRules(r?.billingRules || "");
       setFeesSchedule(r?.feesSchedule || "");
       setFeeRules({ ...DEFAULT_FEE_RULES, ...(r?.feeRules || {}) });
+      setAcctContacts(r?.contacts ? r.contacts.map((c) => ({ ...c })) : []);
       setGeneralNotes(r?.generalNotes || "");
     } else if (modal.kind === "importer") {
       const r = modal.record;
@@ -116,6 +179,7 @@ export function RecordModal({
       setImporterNo(r?.importerNo || "");
       setPoaStatus(r?.poaStatus || "ACTIVE");
       setPoaRefNo(r?.poaRefNo || "");
+      setPoaSignedDate(r?.poaSignedDate || "");
       setPoaExpiry(r?.poaExpiry || "");
       setPoaSigner(r?.poaSigner || "");
       setBondType(r?.bondType || "CONTINUOUS");
@@ -123,7 +187,9 @@ export function RecordModal({
       setBondSuretyCode(r?.bondSuretyCode || "");
       setBondExpiry(r?.bondExpiry || "");
       setDefaultPort(r?.defaultPort || "");
-      setImpFlagsText((r?.importantFlags || []).join(", "));
+      setImpContacts(r?.contacts ? r.contacts.map((c) => ({ ...c })) : []);
+      setStandingDocsText((r?.standingDocRequirements || []).join("; "));
+      setImpFlagsText((r?.importantFlags || []).join("; "));
       setImporterNotes(r?.importerNotes || "");
     } else if (modal.kind === "hts") {
       const r = modal.record;
@@ -152,6 +218,22 @@ export function RecordModal({
 
   if (!modal) return null;
 
+  const splitSemicolonOrLines = (raw: string) =>
+    raw
+      .split(/[;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const cleanContacts = (list: Contact[]) =>
+    list
+      .map((c) => ({
+        name: c.name.trim(),
+        role: c.role.trim(),
+        email: c.email.trim(),
+        phone: c.phone.trim(),
+      }))
+      .filter((c) => c.name || c.email || c.phone);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
@@ -169,15 +251,13 @@ export function RecordModal({
           accountType,
           accountRefNo: accountRefNo.trim(),
           folderInfo: folderInfo.trim(),
-          importantFlags: importantFlagsText
-            .split(/[,;\n]+/)
-            .map((s) => s.trim())
-            .filter(Boolean),
+          importantFlags: splitSemicolonOrLines(importantFlagsText),
           billingEmail: billingEmail.trim(),
           achPms,
           billingRules: billingRules.trim(),
           feesSchedule: feesSchedule.trim(),
           feeRules,
+          contacts: cleanContacts(acctContacts),
           generalNotes: generalNotes.trim(),
         });
       } else if (modal.kind === "importer") {
@@ -200,6 +280,7 @@ export function RecordModal({
           importerNo: einCheck.normalized,
           poaStatus,
           poaRefNo: poaRefNo.trim(),
+          poaSignedDate: poaSignedDate.trim(),
           poaExpiry: poaExpiry.trim(),
           poaSigner: poaSigner.trim(),
           bondType,
@@ -207,10 +288,9 @@ export function RecordModal({
           bondSuretyCode: bondSuretyCode.trim(),
           bondExpiry: bondExpiry.trim(),
           defaultPort: defaultPort.trim(),
-          importantFlags: impFlagsText
-            .split(/[,;\n]+/)
-            .map((s) => s.trim())
-            .filter(Boolean),
+          contacts: cleanContacts(impContacts),
+          standingDocRequirements: splitSemicolonOrLines(standingDocsText),
+          importantFlags: splitSemicolonOrLines(impFlagsText),
           importerNotes: importerNotes.trim(),
         });
       } else {
@@ -223,6 +303,13 @@ export function RecordModal({
         const foundImp = typed
           ? importers.find((i) => i.consigneeName.toLowerCase() === typed.toLowerCase())
           : undefined;
+        const prevVerifiedBy = modal.record?.verifiedBy || "";
+        const nextVerifiedBy = verifiedBy.trim();
+        const verifiedAt =
+          nextVerifiedBy && nextVerifiedBy !== prevVerifiedBy
+            ? new Date().toISOString().slice(0, 10)
+            : modal.record?.verifiedAt || "";
+
         await onSaveHts(
           {
             id: modal.record?.id,
@@ -242,8 +329,8 @@ export function RecordModal({
             unit1: unit1.trim().toUpperCase(),
             unit2: unit2.trim().toUpperCase(),
             rulingRef: rulingRef.trim(),
-            verifiedBy: verifiedBy.trim(),
-            verifiedAt: verifiedBy.trim() ? new Date().toISOString().slice(0, 10) : modal.record?.verifiedAt || "",
+            verifiedBy: nextVerifiedBy,
+            verifiedAt,
             itemNotes: itemNotes.trim(),
           },
           typed && !foundImp ? typed : undefined,
@@ -312,13 +399,18 @@ export function RecordModal({
               </label>
             </div>
             <div className="field" style={{ gridColumn: "1 / -1" }}>
-              <label>Important Alert Flags (comma or semicolon separated)</label>
+              <label>Important Alert Flags (separate multiple flags with ; or newline — commas stay inside flags)</label>
               <input
                 className="input"
                 value={importantFlagsText}
                 onChange={(e) => setImportantFlagsText(e.target.value)}
-                placeholder="DO NOT RELEASE WITHOUT PAYMENT, PO # REQUIRED"
+                placeholder="HOLD RELEASE, CALL AP; PO # REQUIRED"
               />
+            </div>
+
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <label>Contacts</label>
+              <ContactsEditor contacts={acctContacts} onChange={setAcctContacts} />
             </div>
 
             <div style={{ gridColumn: "1 / -1", borderTop: "1px solid var(--border)", paddingTop: 10 }}>
@@ -465,25 +557,20 @@ export function RecordModal({
               </select>
             </div>
             <div className="field">
-              <label>POA Ref / File Path</label>
-              <input className="input mono" value={poaRefNo} onChange={(e) => setPoaRefNo(e.target.value)} />
+              <label>POA Signed Date</label>
+              <input type="date" className="input" value={poaSignedDate} onChange={(e) => setPoaSignedDate(e.target.value)} />
             </div>
             <div className="field">
               <label>POA Expiry Date</label>
               <input type="date" className="input" value={poaExpiry} onChange={(e) => setPoaExpiry(e.target.value)} />
             </div>
             <div className="field">
-              <label>POA Signer &amp; Title</label>
-              <input className="input" value={poaSigner} onChange={(e) => setPoaSigner(e.target.value)} />
+              <label>POA Ref / File Path</label>
+              <input className="input mono" value={poaRefNo} onChange={(e) => setPoaRefNo(e.target.value)} />
             </div>
             <div className="field">
-              <label>Default Port of Entry (4-digit)</label>
-              <input
-                className="input mono"
-                value={defaultPort}
-                onChange={(e) => setDefaultPort(e.target.value)}
-                placeholder="2704"
-              />
+              <label>POA Signer &amp; Title</label>
+              <input className="input" value={poaSigner} onChange={(e) => setPoaSigner(e.target.value)} />
             </div>
             <div className="field">
               <label>Bond Type</label>
@@ -515,6 +602,15 @@ export function RecordModal({
               <label>Bond Expiry</label>
               <input type="date" className="input" value={bondExpiry} onChange={(e) => setBondExpiry(e.target.value)} />
             </div>
+            <div className="field">
+              <label>Default Port of Entry (4-digit)</label>
+              <input
+                className="input mono"
+                value={defaultPort}
+                onChange={(e) => setDefaultPort(e.target.value)}
+                placeholder="2704"
+              />
+            </div>
             <div className="field" style={{ gridColumn: "1 / -1" }}>
               <label>Linked Forwarders / Accounts (check all that apply; first selected is Primary)</label>
               <div className="flag-grid" style={{ padding: "6px 0" }}>
@@ -542,12 +638,25 @@ export function RecordModal({
               </div>
             </div>
             <div className="field" style={{ gridColumn: "1 / -1" }}>
-              <label>Importer Important Flags (comma separated)</label>
+              <label>Standing Document Requirements (semicolon separated)</label>
+              <input
+                className="input"
+                value={standingDocsText}
+                onChange={(e) => setStandingDocsText(e.target.value)}
+                placeholder="Mill Test Certs; TSCA Negative Statement; Lacey Act PPQ 505"
+              />
+            </div>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <label>Contacts</label>
+              <ContactsEditor contacts={impContacts} onChange={setImpContacts} />
+            </div>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <label>Importer Important Flags (semicolon or newline separated)</label>
               <input
                 className="input"
                 value={impFlagsText}
                 onChange={(e) => setImpFlagsText(e.target.value)}
-                placeholder="MILL TEST CERTS REQUIRED, HOLD FOR TSCA STATEMENT"
+                placeholder="MILL TEST CERTS REQUIRED; HOLD FOR TSCA STATEMENT"
               />
             </div>
             <div className="field" style={{ gridColumn: "1 / -1" }}>
@@ -589,12 +698,12 @@ export function RecordModal({
               />
             </div>
             <div className="field">
-              <label>Secondary HTS (Chapter 99)</label>
+              <label>Secondary HTS (Chapter 99 — separate multiple with ;)</label>
               <input
                 className="input mono"
                 value={secondaryHts}
                 onChange={(e) => setSecondaryHts(e.target.value)}
-                placeholder="9903.88.03"
+                placeholder="9903.88.03; 9903.81.87"
               />
             </div>
             <div className="field" style={{ gridColumn: "1 / -1" }}>
@@ -622,7 +731,7 @@ export function RecordModal({
             </div>
             <div className="field">
               <label>General Duty Rate</label>
-              <input className="input mono" value={dutyRate} onChange={(e) => setDutyRate(e.target.value)} placeholder="Free or 3.2%" />
+              <input className="input mono" value={dutyRate} onChange={(e) => setDutyRate(e.target.value)} placeholder="Free, 3.2%, or 2.5¢/kg + 4.2%" />
             </div>
             <div className="field">
               <label>Special Program Indicator (SPI)</label>

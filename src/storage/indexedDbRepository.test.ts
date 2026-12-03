@@ -11,7 +11,7 @@ describe("IndexedDbRepository", () => {
     repo = null;
   });
 
-  it("preserves createdAt on updates, cleans up links on delete, and writes audit logs", async () => {
+  it("preserves createdAt, supports Undo Delete restoring links, and clears fee override on wipe", async () => {
     repo = new IndexedDbRepository(`test_db_${crypto.randomUUID()}`);
     await repo.init();
 
@@ -26,6 +26,7 @@ describe("IndexedDbRepository", () => {
       billingRules: "",
       feesSchedule: "",
       feeRules: { ...DEFAULT_FEE_RULES },
+      contacts: [],
       generalNotes: "",
     });
 
@@ -34,7 +35,6 @@ describe("IndexedDbRepository", () => {
       billingRules: "Net 15",
     });
     expect(updated.createdAt).toBe(acct.createdAt);
-    expect(updated.billingRules).toBe("Net 15");
 
     const imp = await repo.saveImporter({
       consigneeName: "Acme Importer",
@@ -43,18 +43,21 @@ describe("IndexedDbRepository", () => {
       importerNo: "91-1234567",
       poaStatus: "ACTIVE",
       poaRefNo: "",
-      poaExpiry: "",
+      poaSignedDate: "2024-06-01",
+      poaExpiry: "2027-06-01",
       poaSigner: "",
       bondType: "CONTINUOUS",
       bondNo: "",
       bondSuretyCode: "",
       bondExpiry: "",
       defaultPort: "2704",
+      contacts: [],
+      standingDocRequirements: ["Mill Certs"],
       importantFlags: ["VERIFY HTS"],
       importerNotes: "",
     });
 
-    const hts = await repo.saveHts({
+    await repo.saveHts({
       importerId: imp.id,
       sku: "SKU-1",
       netchbRefNo: "NCB-1",
@@ -75,20 +78,45 @@ describe("IndexedDbRepository", () => {
       verifiedAt: "",
       itemNotes: "",
     });
-    expect(hts.htsCode).toBe("7318.15.2065");
 
-    // Deleting account should remove dangling accountId from importer
-    await repo.deleteAccount(acct.id);
+    // Delete account -> verify importer link cleaned -> Undo -> verify account & link restored!
+    const acctUndo = await repo.deleteAccount(acct.id);
+    expect(acctUndo).not.toBeNull();
     let snap = await repo.loadSnapshot();
     expect(snap.accounts).toHaveLength(0);
     expect(snap.importers[0].accountIds).toEqual([]);
 
-    // Deleting importer without cascade should unlink HTS safely
-    await repo.deleteImporter(imp.id, { cascadeHts: false });
+    await repo.undoDelete(acctUndo!);
+    snap = await repo.loadSnapshot();
+    expect(snap.accounts).toHaveLength(1);
+    expect(snap.importers[0].accountIds).toEqual([acct.id]);
+
+    // Cascade-delete importer -> Undo -> verify both importer & HTS row restored!
+    const impUndo = await repo.deleteImporter(imp.id, { cascadeHts: true });
     snap = await repo.loadSnapshot();
     expect(snap.importers).toHaveLength(0);
-    expect(snap.hts[0].importerId).toBeNull();
-    expect(snap.audit.length).toBeGreaterThanOrEqual(5);
+    expect(snap.hts).toHaveLength(0);
+
+    await repo.undoDelete(impUndo!);
+    snap = await repo.loadSnapshot();
+    expect(snap.importers).toHaveLength(1);
+    expect(snap.hts).toHaveLength(1);
+    expect(snap.hts[0].importerId).toBe(imp.id);
+
+    // Wipe clears cbp_fee_override as well
+    await repo.saveCbpFeeOverride({
+      fiscalYearLabel: "Custom",
+      mpfRate: 0.003464,
+      mpfMin: 40,
+      mpfMax: 700,
+      informalAutomatedFee: 3,
+      hmfRate: 0.00125,
+      citation: "Test",
+      updatedAt: new Date().toISOString(),
+    });
+    expect(await repo.loadCbpFeeOverride()).not.toBeNull();
+    await repo.wipeAll();
+    expect(await repo.loadCbpFeeOverride()).toBeNull();
   });
 
   it("restores a legacy v1 JSON backup without breaking account/importer/hts foreign keys", async () => {

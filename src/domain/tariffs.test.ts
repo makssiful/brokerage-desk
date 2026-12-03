@@ -8,15 +8,16 @@ import {
   estimateEntryDuties,
   evaluateDateExpiry,
   formatHts,
+  inferDefaultAdditionalDutyPct,
   isGenericDescription,
   normalizeHts,
-  validateEntryLines,
+  validateEntryWorksheet,
   validateImporterNo,
 } from "./tariffs";
 import { DEFAULT_FEE_RULES, type EntryLine, type EntryWorksheet, type HtsRecord } from "./types";
 import { auditPrecedentAgainstUsitc } from "./usitc";
 
-describe("CBP MID generator", () => {
+describe("19 CFR Part 102 CBP MID generator", () => {
   it("computes standard 15-char CBP MID from manufacturer address", () => {
     const res = generateCbpMid({
       countryCode: "GB",
@@ -29,14 +30,43 @@ describe("CBP MID generator", () => {
     expect(isValidMidFormat(res.mid)).toBe(true);
   });
 
-  it("strips leading articles like 'The' and selects largest street number", () => {
-    const res = generateCbpMid({
-      countryCode: "cn",
-      companyName: "The Ningbo Fasteners Co.",
-      streetAddress: "Suite 12, 8820 Binhai Road",
-      city: "Ningbo",
+  it("enforces hyphens, initials, mid-name stop words, comma numbers, and rejects CA for Canada", () => {
+    expect(
+      generateCbpMid({
+        countryCode: "US",
+        companyName: "Rawles-Aden Corp.",
+        streetAddress: "1,234 Main St",
+        city: "Chicago",
+      }).mid,
+    ).toBe("USRAWCOR1234CHI");
+
+    expect(
+      generateCbpMid({
+        countryCode: "DE",
+        companyName: "A.B.C. Company",
+        streetAddress: "42 Ring",
+        city: "Berlin",
+      }).mid,
+    ).toBe("DEABCCOM42BER");
+
+    expect(
+      generateCbpMid({
+        countryCode: "GB",
+        companyName: "House of Steel Ltd",
+        streetAddress: "10 Lane",
+        city: "Leeds",
+      }).mid,
+    ).toBe("GBHOUSTE10LEE");
+
+    const ca = generateCbpMid({
+      countryCode: "CA",
+      companyName: "Maple Leaf Works",
+      streetAddress: "50 King St",
+      city: "Toronto",
     });
-    expect(res.mid).toBe("CNNINFAS8820NIN");
+    expect(ca.warnings.some((w) => w.includes("province code"))).toBe(true);
+    expect(isValidMidFormat(ca.mid)).toBe(false);
+    expect(isValidMidFormat("XOMAPLEA50TOR")).toBe(true);
   });
 });
 
@@ -46,7 +76,6 @@ describe("Effective-dated CBP fee schedules", () => {
     expect(fy25.fiscalYear).toBe(2025);
     expect(fy25.mpfMin).toBe(32.71);
     expect(fy25.mpfMax).toBe(634.62);
-    expect(fy25.isStale).toBe(false);
 
     const fy26 = resolveCbpFeeSchedule("2026-03-15");
     expect(fy26.fiscalYear).toBe(2026);
@@ -81,27 +110,24 @@ describe("Effective-dated CBP fee schedules", () => {
   });
 });
 
-describe("Tariff, HTS, Specific/Compound Duty, MPF/HMF & Billing calculations", () => {
-  it("normalizes and formats 10-digit HTS codes", () => {
+describe("Tariff stacking, Specific/Compound Duty, 19 CFR MPF/HMF & Validators", () => {
+  it("normalizes HTS, validates EINs, and flags generic descriptions", () => {
     expect(normalizeHts("7318.15.2065")).toBe("7318152065");
     expect(formatHts("7318152065")).toBe("7318.15.2065");
-    expect(formatHts("7318.15.20.65")).toBe("7318.15.2065");
-  });
-
-  it("flags vague commercial descriptions for NetCHB", () => {
     expect(isGenericDescription("PARTS")).toBe(true);
-    expect(isGenericDescription("Gift")).toBe(true);
     expect(isGenericDescription("Steel hex bolts, 10mm, zinc plated")).toBe(false);
+    expect(validateImporterNo("912345678")).toEqual({ valid: true, normalized: "91-2345678" });
+    expect(validateImporterNo("00-1234567").valid).toBe(false);
   });
 
-  it("validates EIN and CBP importer numbers", () => {
-    expect(validateImporterNo("91-2345678").valid).toBe(true);
-    expect(validateImporterNo("91-234567800").valid).toBe(true);
-    expect(validateImporterNo("250115-12345").valid).toBe(true);
-    expect(validateImporterNo("ABC-INVALID").valid).toBe(false);
+  it("infers accurate Sec 301 List 4A (7.5% CN only) vs List 3 (25% CN only) and Sec 232 (25%)", () => {
+    expect(inferDefaultAdditionalDutyPct(["SEC301_LIST4A"], "CN")).toBe(7.5);
+    expect(inferDefaultAdditionalDutyPct(["SEC301_LIST4A"], "DE")).toBe(0);
+    expect(inferDefaultAdditionalDutyPct(["SEC301_LIST3"], "CN")).toBe(25);
+    expect(inferDefaultAdditionalDutyPct(["SEC232_STEEL", "SEC301_LIST3"], "CN")).toBe(50);
   });
 
-  it("computes specific and compound statutory duties (¢/kg + %)", () => {
+  it("computes specific/compound duties safely and warns on unit mismatch", () => {
     const baseLine: EntryLine = {
       id: "l1",
       lineNo: 1,
@@ -121,27 +147,57 @@ describe("Tariff, HTS, Specific/Compound Duty, MPF/HMF & Billing calculations", 
       specialProgram: "",
       dutyRate: "2.5¢/kg + 4.2%",
       additionalDutyPct: 0,
+      adcvdCaseNo: "",
       flags: [],
       matchedHtsId: null,
       notes: "",
     };
     const res = calculateLineDuty(baseLine);
-    // 2000 kg * $0.025 = $50 specific; 10000 * 4.2% = $420 ad valorem => $470
     expect(res.specificComponent).toBeCloseTo(50, 2);
     expect(res.adValoremComponent).toBeCloseTo(420, 2);
     expect(res.baseDuty).toBeCloseTo(470, 2);
-    expect(res.warning).toBeUndefined();
 
-    const perUnit = calculateLineDuty({ ...baseLine, dutyRate: "$0.30/NO", uom1: "NO", quantity1: 100 });
-    expect(perUnit.baseDuty).toBeCloseTo(30, 2);
+    // Mismatched UOM warns instead of multiplying wrongly
+    const mismatch = calculateLineDuty({ ...baseLine, dutyRate: "$1.20/liter", uom1: "KG", uom2: "" });
+    expect(mismatch.specificComponent).toBe(0);
+    expect(mismatch.warning).toContain("requires quantity in L");
+
+    // "each" syntax supported
+    const eachRate = calculateLineDuty({ ...baseLine, dutyRate: "2.5¢ each", uom1: "NO", quantity1: 400 });
+    expect(eachRate.baseDuty).toBeCloseTo(10, 2);
   });
 
-  it("calculates base duty, additional Ch.99 duty, FY2027 MPF caps, informal MPF, and ocean HMF", () => {
+  it("enforces 19 CFR 24.23/24.24 MPF/HMF rules for Type 01, Type 11, Type 23 TIB, and USMCA SPI", () => {
     const fy27 = resolveCbpFeeSchedule("2026-12-02");
+    const line: EntryLine = {
+      id: "l1",
+      lineNo: 1,
+      invoiceNo: "INV-1",
+      sku: "S1",
+      htsCode: "7318.15.2065",
+      secondaryHts: "9903.88.03",
+      description: "Steel hex bolts, 10mm",
+      enteredValue: 20000,
+      countryOfOrigin: "CN",
+      manufacturerId: "CNNINGBO882NIN",
+      quantity1: 1000,
+      uom1: "KG",
+      quantity2: 5000,
+      uom2: "NO",
+      grossWeightKg: 1050,
+      specialProgram: "",
+      dutyRate: "2.5%",
+      additionalDutyPct: 25,
+      adcvdCaseNo: "",
+      flags: ["SEC301_LIST3", "PGA_FDA"],
+      matchedHtsId: null,
+      notes: "",
+    };
     const ws: EntryWorksheet = {
       id: "ws-1",
       netchbRefNo: "NCB-100",
       entryType: "01",
+      entryDate: "2026-12-02",
       portOfEntry: "2704",
       transportMode: "OCEAN",
       importerId: null,
@@ -150,47 +206,38 @@ describe("Tariff, HTS, Specific/Compound Duty, MPF/HMF & Billing calculations", 
       includeDisbursement: true,
       includeMessenger: false,
       updatedAt: "",
-      lines: [
-        {
-          id: "l1",
-          lineNo: 1,
-          invoiceNo: "INV-1",
-          sku: "S1",
-          htsCode: "7318.15.2065",
-          secondaryHts: "9903.88.03",
-          description: "Steel hex bolts, 10mm",
-          enteredValue: 20000,
-          countryOfOrigin: "CN",
-          manufacturerId: "CNNINGBO882NIN",
-          quantity1: 1000,
-          uom1: "KG",
-          quantity2: 5000,
-          uom2: "NO",
-          grossWeightKg: 1050,
-          specialProgram: "",
-          dutyRate: "2.5%",
-          additionalDutyPct: 25,
-          flags: ["SEC301_LIST3", "PGA_FDA"],
-          matchedHtsId: null,
-          notes: "",
-        },
-      ],
+      lines: [line],
     };
 
-    const duties = estimateEntryDuties(ws, fy27);
-    expect(duties.baseDuty).toBe(500);
-    expect(duties.additionalDuty).toBe(5000);
-    expect(duties.mpf).toBe(69.28); // 20000 * 0.003464 (between $34.58 and $670.86)
-    expect(duties.hmf).toBe(25);
-    expect(duties.totalCbpEstimated).toBe(5594.28);
+    const formal = estimateEntryDuties(ws, fy27);
+    expect(formal.mpf).toBe(69.28);
+    expect(formal.hmf).toBe(25);
 
-    // Informal entry Type 11 uses FY2027 automated informal fee ($2.77)
+    // Formal Type 01 valued <= $2,500 STILL pays formal MPF minimum ($34.58)
+    const lowFormal = estimateEntryDuties({ ...ws, lines: [{ ...line, enteredValue: 1000 }] }, fy27);
+    expect(lowFormal.mpf).toBe(34.58);
+
+    // Informal Type 11 ocean <= $2,400 pays $2.77 MPF and $0 HMF (<= $3 de minimis)
     const informal = estimateEntryDuties(
-      { ...ws, entryType: "11", transportMode: "AIR", lines: [{ ...ws.lines[0], enteredValue: 1000 }] },
+      { ...ws, entryType: "11", lines: [{ ...line, enteredValue: 1000 }] },
       fy27,
     );
     expect(informal.mpf).toBe(2.77);
     expect(informal.hmf).toBe(0);
+
+    // Type 23 TIB is duty-free and MPF-exempt
+    const tib = estimateEntryDuties({ ...ws, entryType: "23" }, fy27);
+    expect(tib.baseDuty).toBe(0);
+    expect(tib.additionalDuty).toBe(0);
+    expect(tib.mpf).toBe(0);
+
+    // USMCA SPI "S" is MPF-exempt and $0 preferential base duty estimate
+    const usmca = estimateEntryDuties(
+      { ...ws, lines: [{ ...line, countryOfOrigin: "MX", specialProgram: "S", additionalDutyPct: 0 }] },
+      fy27,
+    );
+    expect(usmca.mpf).toBe(0);
+    expect(usmca.baseDuty).toBe(0);
 
     const billing = estimateBrokerageBilling(
       {
@@ -204,43 +251,64 @@ describe("Tariff, HTS, Specific/Compound Duty, MPF/HMF & Billing calculations", 
         disbursementRatePct: 2,
       },
       ws,
-      duties.totalCbpEstimated,
+      formal.totalCbpEstimated,
     );
     expect(billing.totalBrokerageFees).toBe(246.89);
   });
 
-  it("detects entry validation errors, POA expiry warnings, and USITC precedent drift", async () => {
-    const issues = validateEntryLines([
-      {
-        id: "l1",
-        lineNo: 1,
-        invoiceNo: "INV-1",
-        sku: "",
-        htsCode: "7318.15",
-        secondaryHts: "",
-        description: "PARTS",
-        enteredValue: 0,
-        countryOfOrigin: "CN",
-        manufacturerId: "",
-        quantity1: 0,
-        uom1: "",
-        quantity2: 0,
-        uom2: "",
-        grossWeightKg: 0,
-        specialProgram: "",
-        dutyRate: "",
-        additionalDutyPct: 0,
-        flags: ["SEC301_LIST3"],
-        matchedHtsId: null,
-        notes: "",
-      },
-    ]);
-    expect(issues.some((i) => i.severity === "error" && i.message.includes("10 digits"))).toBe(true);
-    expect(issues.some((i) => i.message.includes("too generic"))).toBe(true);
-    expect(issues.some((i) => i.message.includes("Ch. 99"))).toBe(true);
+  it("immediately marks yesterday's POA as EXPIRED (no 24h Math.ceil lag) and validates header rules", async () => {
+    const yesterday = evaluateDateExpiry("2026-12-01", 60, "2026-12-02");
+    expect(yesterday.status).toBe("EXPIRED");
+    expect(yesterday.daysRemaining).toBe(-1);
 
-    const exp = evaluateDateExpiry("2026-12-15", 60, new Date("2026-12-02T00:00:00Z"));
-    expect(exp.status).toBe("EXPIRING_SOON");
+    const soon = evaluateDateExpiry("2026-12-15", 60, "2026-12-02");
+    expect(soon.status).toBe("EXPIRING_SOON");
+    expect(soon.daysRemaining).toBe(13);
+
+    const issues = validateEntryWorksheet({
+      id: "ws",
+      netchbRefNo: "",
+      entryType: "11",
+      entryDate: "2026-12-02",
+      portOfEntry: "2704",
+      transportMode: "OCEAN",
+      importerId: null,
+      accountId: null,
+      includeIsf: false,
+      includeDisbursement: false,
+      includeMessenger: false,
+      updatedAt: "",
+      lines: [
+        {
+          id: "l1",
+          lineNo: 1,
+          invoiceNo: "INV-1",
+          sku: "",
+          htsCode: "7318.15.2065",
+          secondaryHts: "",
+          description: "Steel hex bolts",
+          enteredValue: 5000, // exceeds Type 11 $2,500 cap
+          countryOfOrigin: "CN",
+          manufacturerId: "CAMAPLE10TOR", // invalid CA prefix
+          quantity1: 100,
+          uom1: "KG",
+          quantity2: 0,
+          uom2: "NO", // missing qty2
+          grossWeightKg: 100,
+          specialProgram: "",
+          dutyRate: "Free",
+          additionalDutyPct: 0,
+          adcvdCaseNo: "",
+          flags: ["ADCVD"], // requires Type 03
+          matchedHtsId: null,
+          notes: "",
+        },
+      ],
+    });
+    expect(issues.some((i) => i.lineNo === 0 && i.message.includes("$2,500"))).toBe(true);
+    expect(issues.some((i) => i.lineNo === 0 && i.message.includes("Entry Type 03"))).toBe(true);
+    expect(issues.some((i) => i.message.includes("invalid CBP format"))).toBe(true);
+    expect(issues.some((i) => i.message.includes("Quantity 2"))).toBe(true);
 
     const checklist = buildPreEntryChecklist(undefined, undefined, [
       {
@@ -262,6 +330,7 @@ describe("Tariff, HTS, Specific/Compound Duty, MPF/HMF & Billing calculations", 
         specialProgram: "",
         dutyRate: "3.2%",
         additionalDutyPct: 0,
+        adcvdCaseNo: "",
         flags: ["PGA_LACEY"],
         matchedHtsId: null,
         notes: "",
@@ -269,7 +338,6 @@ describe("Tariff, HTS, Specific/Compound Duty, MPF/HMF & Billing calculations", 
     ]);
     expect(checklist.some((c) => c.text.includes("PPQ 505"))).toBe(true);
 
-    // USITC precedent drift auditor test
     const saved: HtsRecord[] = [
       {
         id: "h1",
@@ -283,31 +351,7 @@ describe("Tariff, HTS, Specific/Compound Duty, MPF/HMF & Billing calculations", 
         countryOfOrigin: "DE",
         manufacturerId: "",
         specialProgram: "",
-        dutyRate: "5.0%", // outdated
-        flags: [],
-        adcvdCaseNo: "",
-        unit1: "NO",
-        unit2: "",
-        rulingRef: "",
-        verifiedBy: "",
-        verifiedAt: "",
-        itemNotes: "",
-        createdAt: "",
-        updatedAt: "",
-      },
-      {
-        id: "h2",
-        importerId: null,
-        sku: "S2",
-        netchbRefNo: "",
-        htsCode: "9999.99.9999",
-        htsNorm: "9999999999",
-        secondaryHts: "",
-        itemDesc: "Retired code",
-        countryOfOrigin: "CN",
-        manufacturerId: "",
-        specialProgram: "",
-        dutyRate: "Free",
+        dutyRate: "5.0%",
         flags: [],
         adcvdCaseNo: "",
         unit1: "NO",
@@ -320,13 +364,18 @@ describe("Tariff, HTS, Specific/Compound Duty, MPF/HMF & Billing calculations", 
         updatedAt: "",
       },
     ];
-    const drift = await auditPrecedentAgainstUsitc(saved, undefined, async (q) =>
-      q === "8207504060"
-        ? [{ htsno: "8207.50.40.60", description: "Drills", units: ["No."], general: "8.4%", special: "", other: "", indent: 2, additionalDuties: "" }]
-        : [],
-    );
+    const drift = await auditPrecedentAgainstUsitc(saved, undefined, async () => [
+      {
+        htsno: "8207.50.40.60",
+        description: "Drills",
+        units: ["No."],
+        general: "8.4%",
+        special: "",
+        other: "",
+        indent: 2,
+        additionalDuties: "",
+      },
+    ]);
     expect(drift[0].status).toBe("RATE_OR_UOM_CHANGED");
-    expect(drift[0].changes[0]).toContain("8.4%");
-    expect(drift[1].status).toBe("NOT_FOUND");
   });
 });

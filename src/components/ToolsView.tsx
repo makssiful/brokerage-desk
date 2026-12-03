@@ -5,7 +5,6 @@ import {
   ClipboardCopy,
   ExternalLink,
   Factory,
-  History,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -20,7 +19,7 @@ import {
 } from "../domain/cbpFees";
 import { generateCbpMid, isValidMidFormat } from "../domain/mid";
 import { evaluateDateExpiry, formatHts, isFullHts10 } from "../domain/tariffs";
-import type { Account, AuditEntry, HtsRecord, Importer } from "../domain/types";
+import type { Account, HtsRecord, Importer } from "../domain/types";
 import {
   auditPrecedentAgainstUsitc,
   fetchCurrentUsitcRelease,
@@ -42,7 +41,6 @@ export interface HygieneItem {
 export function ToolsView({
   importers,
   hts,
-  audit,
   feeSchedule,
   onSaveFeeOverride,
   onApplyUsitcDriftUpdate,
@@ -55,7 +53,6 @@ export function ToolsView({
   accounts: Account[];
   importers: Importer[];
   hts: HtsRecord[];
-  audit: AuditEntry[];
   feeSchedule: ResolvedCbpFeeSchedule;
   onSaveFeeOverride: (override: CbpFeeOverride | null) => Promise<void>;
   onApplyUsitcDriftUpdate: (record: HtsRecord, live: UsitcHtsItem) => Promise<void>;
@@ -441,9 +438,18 @@ export function ToolsView({
                 {midResult.mid || "—"}
               </div>
               {midResult.mid && (
-                <span className={`pill ${isValidMidFormat(midResult.mid) ? "ok" : "warn"}`}>
-                  {isValidMidFormat(midResult.mid) ? "Valid Format" : "Incomplete"}
+                <span className={`pill ${isValidMidFormat(midResult.mid) ? "ok" : "bad"}`}>
+                  {isValidMidFormat(midResult.mid) ? "Valid Format" : "Invalid / Check Warnings"}
                 </span>
+              )}
+              {midResult.warnings.length > 0 && (
+                <div style={{ marginTop: 6 }}>
+                  {midResult.warnings.map((w, idx) => (
+                    <div key={idx} className="hint" style={{ color: "var(--warn)" }}>
+                      • {w}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
             <button type="button" className="btn btn-primary btn-sm" onClick={copyMid} disabled={!midResult.mid}>
@@ -720,55 +726,6 @@ export function ToolsView({
                         Fix
                       </button>
                     </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
-
-      {/* Audit Trail */}
-      <div className="card card-flush">
-        <div className="card-header" style={{ padding: "12px 14px", marginBottom: 0 }}>
-          <h3>
-            <History size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
-            Audit Log (19 CFR Part 163 Reasonable Care Trail — last {audit.length}{" "}
-            {audit.length === 1 ? "event" : "events"})
-          </h3>
-        </div>
-        {audit.length === 0 ? (
-          <div className="empty">No recorded activity yet.</div>
-        ) : (
-          <div className="table-wrap" style={{ maxHeight: 300, overflow: "auto" }}>
-            <table>
-              <thead>
-                <tr>
-                  <th>Timestamp</th>
-                  <th>Actor</th>
-                  <th>Action</th>
-                  <th>Summary</th>
-                </tr>
-              </thead>
-              <tbody>
-                {audit.slice(0, 60).map((entry) => (
-                  <tr key={entry.id}>
-                    <td className="mono muted">{entry.timestamp.replace("T", " ").slice(0, 19)}</td>
-                    <td>{entry.actor}</td>
-                    <td>
-                      <span
-                        className={`pill ${
-                          entry.action === "DELETE" || entry.action === "WIPE"
-                            ? "bad"
-                            : entry.action === "CREATE"
-                              ? "ok"
-                              : "blue"
-                        }`}
-                      >
-                        {entry.action}
-                      </span>
-                    </td>
-                    <td>{entry.summary}</td>
                   </tr>
                 ))}
               </tbody>

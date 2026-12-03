@@ -34,9 +34,17 @@ export interface ResolvedCbpFeeSchedule extends CbpFeeSchedule {
 export const BUILTIN_CBP_SCHEDULES: CbpFeeSchedule[] = rawConfig.schedules;
 export const LAST_FEE_REVIEW_DATE: string = rawConfig.lastReviewed;
 
+/** Formats a Date as local YYYY-MM-DD (avoids UTC evening rollover on Sept 30 for US brokers) */
+export function toLocalIsoDate(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 /**
- * Selects the effective CBP COBRA/MPF/HMF schedule for a given entry date (default: today),
- * applying a local broker override if configured and flagging if today is past the latest
+ * Selects the effective CBP COBRA/MPF/HMF schedule for a given entry date (default: local today),
+ * applying a local broker override if configured and flagging if the date is past the latest
  * built-in federal fiscal year (Oct 1 annual adjustment).
  */
 export function resolveCbpFeeSchedule(
@@ -44,9 +52,9 @@ export function resolveCbpFeeSchedule(
   override?: CbpFeeOverride | null,
 ): ResolvedCbpFeeSchedule {
   const isoDay =
-    typeof asOfDate === "string"
+    typeof asOfDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(asOfDate)
       ? asOfDate.slice(0, 10)
-      : asOfDate.toISOString().slice(0, 10);
+      : toLocalIsoDate(asOfDate instanceof Date ? asOfDate : new Date());
 
   const sorted = [...BUILTIN_CBP_SCHEDULES].sort((a, b) =>
     a.effectiveFrom.localeCompare(b.effectiveFrom),

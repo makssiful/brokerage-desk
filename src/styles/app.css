@@ -766,3 +766,22 @@ textarea.input {
   font-size: 12px;
   color: var(--text-dim);
 }
+
+.copy-code-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  padding: 1px 5px;
+  margin: -1px -5px;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.copy-code-btn:hover {
+  background: var(--accent-bg);
+  border-color: rgba(62, 166, 255, 0.35);
+  color: var(--accent);
+}

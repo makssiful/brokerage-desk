@@ -4,6 +4,13 @@ export type PoaStatus = "ACTIVE" | "PENDING" | "EXPIRED" | "REVOKED";
 export type BondType = "CONTINUOUS" | "SINGLE" | "NONE";
 export type TransportMode = "OCEAN" | "AIR" | "TRUCK" | "RAIL";
 
+export interface Contact {
+  name: string;
+  role: string;
+  email: string;
+  phone: string;
+}
+
 export interface FeeRules {
   baseEntryFee: number;
   includedLines: number;
@@ -42,6 +49,7 @@ export interface Account {
   billingRules: string;
   feesSchedule: string;
   feeRules: FeeRules;
+  contacts: Contact[];
   generalNotes: string;
   createdAt: string;
   updatedAt: string;
@@ -56,6 +64,7 @@ export interface Importer {
   importerNo: string;
   poaStatus: PoaStatus;
   poaRefNo: string;
+  poaSignedDate: string;
   poaExpiry: string;
   poaSigner: string;
   bondType: BondType;
@@ -63,6 +72,8 @@ export interface Importer {
   bondSuretyCode: string;
   bondExpiry: string;
   defaultPort: string;
+  contacts: Contact[];
+  standingDocRequirements: string[];
   importantFlags: string[];
   importerNotes: string;
   createdAt: string;
@@ -76,6 +87,7 @@ export interface HtsRecord {
   netchbRefNo: string;
   htsCode: string;
   htsNorm: string;
+  /** One or more Chapter 99 tariff numbers (semicolon-separated if stacked) */
   secondaryHts: string;
   itemDesc: string;
   countryOfOrigin: string;
@@ -113,6 +125,7 @@ export interface EntryLine {
   specialProgram: string;
   dutyRate: string;
   additionalDutyPct: number;
+  adcvdCaseNo: string;
   flags: string[];
   matchedHtsId: string | null;
   notes: string;
@@ -122,6 +135,7 @@ export interface EntryWorksheet {
   id: string;
   netchbRefNo: string;
   entryType: string;
+  entryDate: string;
   portOfEntry: string;
   transportMode: TransportMode;
   importerId: string | null;
@@ -133,7 +147,7 @@ export interface EntryWorksheet {
   updatedAt: string;
 }
 
-export type AuditAction = "CREATE" | "UPDATE" | "DELETE" | "IMPORT" | "RESTORE" | "WIPE";
+export type AuditAction = "CREATE" | "UPDATE" | "DELETE" | "UNDO" | "IMPORT" | "RESTORE" | "WIPE";
 export type EntityKind = "account" | "importer" | "hts" | "system";
 
 export interface AuditEntry {

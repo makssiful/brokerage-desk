@@ -3,9 +3,7 @@
  * Checks public government APIs for updates to:
  *   1. CBP COBRA / MPF annual user-fee adjustments (Federal Register API)
  *   2. USITC Harmonized Tariff Schedule (HTSUS) active release version
- *
- * Compares live results against src/domain/cbpFees.json.
- * Designed to run locally (`npm run check:rates`) or in GitHub Actions.
+ *   3. 30-day advance lookahead before latest built-in CBP fiscal year end (Oct 1)
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -15,8 +13,9 @@ const config = JSON.parse(readFileSync(configPath, "utf8"));
 const latestSchedule = config.schedules[config.schedules.length - 1];
 
 const findings = [];
+let apiFailures = 0;
 
-// 1. Check Federal Register for CBP COBRA/MPF notices newer than latestSchedule.effectiveFrom
+// 1. Check Federal Register for CBP COBRA/MPF notices newer than config.lastReviewed
 try {
   const frUrl =
     "https://www.federalregister.gov/api/v1/documents.json" +
@@ -39,6 +38,7 @@ try {
     }
   }
 } catch (err) {
+  apiFailures++;
   console.warn(`Warning: Federal Register check failed (${err.message}).`);
 }
 
@@ -60,14 +60,21 @@ try {
     console.log(`USITC Release OK — current release \`${current.name}\` matches config.`);
   }
 } catch (err) {
+  apiFailures++;
   console.warn(`Warning: USITC releaseList check failed (${err.message}).`);
 }
 
-// 3. Check if current date is within 30 days of or past latest built-in CBP fiscal year end
-const todayIso = new Date().toISOString().slice(0, 10);
-if (todayIso > latestSchedule.effectiveTo) {
+// 3. True 30-day advance lookahead before latest built-in CBP fiscal year end (Oct 1)
+const todayMs = Date.now();
+const endMs = Date.parse(`${latestSchedule.effectiveTo}T23:59:59Z`);
+const daysUntilEnd = Math.ceil((endMs - todayMs) / 86_400_000);
+if (daysUntilEnd < 0) {
   findings.push(
-    `- **Built-In CBP Fee Schedule Expired**: Latest built-in schedule is FY${latestSchedule.fiscalYear} (ended \`${latestSchedule.effectiveTo}\`). Update \`src/domain/cbpFees.json\` with the new fiscal year MPF min/max caps.`,
+    `- **Built-In CBP Fee Schedule Expired**: Latest built-in schedule is FY${latestSchedule.fiscalYear} (ended \`${latestSchedule.effectiveTo}\`). Update \`src/domain/cbpFees.json\` with FY${latestSchedule.fiscalYear + 1} MPF min/max caps.`,
+  );
+} else if (daysUntilEnd <= 30) {
+  findings.push(
+    `- **Upcoming CBP Fiscal Year Rollover (${daysUntilEnd} days left)**: FY${latestSchedule.fiscalYear} ends \`${latestSchedule.effectiveTo}\`. Prepare FY${latestSchedule.fiscalYear + 1} MPF min/max caps in \`src/domain/cbpFees.json\`.`,
   );
 }
 
@@ -88,6 +95,12 @@ if (process.env.GITHUB_OUTPUT) {
   const delimiter = "EOF_RATE_REPORT";
   appendFileSync(
     process.env.GITHUB_OUTPUT,
-    `has_updates=${hasUpdates ? "true" : "false"}\nreport<<${delimiter}\n${report}\n${delimiter}\n`,
+    `has_updates=${hasUpdates ? "true" : "false"}\napi_failures=${apiFailures}\nreport<<${delimiter}\n${report}\n${delimiter}\n`,
   );
+}
+
+// In CI, fail loudly only if ALL upstream government APIs failed (so broken endpoints aren't masked)
+if (process.env.CI && apiFailures >= 2) {
+  console.error("All upstream government API checks failed.");
+  process.exit(1);
 }

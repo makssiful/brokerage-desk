@@ -41,7 +41,9 @@ export function CommandPalette({
   const hits = useMemo<PaletteHit[]>(() => {
     const q = query.trim().toLowerCase();
     const qDigits = normalizeHts(q);
-    const results: PaletteHit[] = [];
+    const impHits: PaletteHit[] = [];
+    const acctHits: PaletteHit[] = [];
+    const htsHits: PaletteHit[] = [];
 
     for (const imp of importers) {
       const hay = `${imp.consigneeName} ${imp.importerNo} ${imp.poaRefNo}`.toLowerCase();
@@ -50,7 +52,7 @@ export function CommandPalette({
           .map((aid) => accounts.find((a) => a.id === aid)?.accountName)
           .filter(Boolean)
           .join(", ");
-        results.push({
+        impHits.push({
           id: imp.id,
           kind: "importer",
           title: imp.consigneeName,
@@ -63,7 +65,7 @@ export function CommandPalette({
     for (const acct of accounts) {
       const hay = `${acct.accountName} ${acct.accountRefNo} ${acct.billingEmail}`.toLowerCase();
       if (!q || hay.includes(q)) {
-        results.push({
+        acctHits.push({
           id: acct.id,
           kind: "account",
           title: acct.accountName,
@@ -77,7 +79,7 @@ export function CommandPalette({
       const imp = importers.find((i) => i.id === h.importerId);
       const hay = `${h.htsCode} ${h.htsNorm} ${h.sku} ${h.itemDesc} ${h.netchbRefNo} ${imp?.consigneeName || ""}`.toLowerCase();
       if (!q || hay.includes(q) || (qDigits.length >= 4 && h.htsNorm.includes(qDigits))) {
-        results.push({
+        htsHits.push({
           id: h.id,
           kind: "hts",
           title: `${h.htsCode}${h.sku ? ` · ${h.sku}` : ""}`,
@@ -87,7 +89,17 @@ export function CommandPalette({
       }
     }
 
-    return results.slice(0, 24);
+    // Balance categories (up to 8 each, filling remainder if a category is short) so HTS matches are never crowded out
+    const out: PaletteHit[] = [
+      ...impHits.slice(0, 8),
+      ...acctHits.slice(0, 8),
+      ...htsHits.slice(0, 8),
+    ];
+    if (out.length < 24) {
+      const extras = [...impHits.slice(8), ...acctHits.slice(8), ...htsHits.slice(8)];
+      out.push(...extras.slice(0, 24 - out.length));
+    }
+    return out;
   }, [query, accounts, importers, hts]);
 
   if (!open) return null;

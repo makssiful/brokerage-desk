@@ -29,7 +29,7 @@ interface RawUsitcNode {
   other?: string;
   indent?: string | number;
   additionalDuties?: string;
-  addiitionalDuties?: string; // known typo in live USITC JSON
+  addiitionalDuties?: string;
 }
 
 interface RawReleaseNode {
@@ -40,10 +40,26 @@ interface RawReleaseNode {
   releaseStart?: string;
 }
 
+/**
+ * Resolves the USITC API base URL:
+ * - In local Vite dev (`npm run dev`), routes through `/api/usitc` proxy to avoid browser CORS blocks.
+ * - In production, uses `VITE_USITC_PROXY_URL` if configured, otherwise attempts direct USITC REST endpoint.
+ */
+function getUsitcBaseUrl(): string {
+  const env = (import.meta as unknown as { env?: Record<string, string | boolean> }).env;
+  if (env?.VITE_USITC_PROXY_URL && typeof env.VITE_USITC_PROXY_URL === "string") {
+    return env.VITE_USITC_PROXY_URL.replace(/\/$/, "");
+  }
+  if (env?.DEV) {
+    return "/api/usitc";
+  }
+  return "https://hts.usitc.gov/reststop";
+}
+
 export async function searchUsitcHts(keyword: string, signal?: AbortSignal): Promise<UsitcHtsItem[]> {
   const q = keyword.trim();
   if (!q) return [];
-  const url = `https://hts.usitc.gov/reststop/search?keyword=${encodeURIComponent(q)}`;
+  const url = `${getUsitcBaseUrl()}/search?keyword=${encodeURIComponent(q)}`;
   const res = await fetch(url, { signal });
   if (!res.ok) {
     throw new Error(`USITC API returned HTTP ${res.status}`);
@@ -80,7 +96,7 @@ export async function searchUsitcHts(keyword: string, signal?: AbortSignal): Pro
 
 /** Fetches the active HTSUS revision release metadata from USITC */
 export async function fetchCurrentUsitcRelease(signal?: AbortSignal): Promise<UsitcReleaseInfo | null> {
-  const res = await fetch("https://hts.usitc.gov/reststop/releaseList", { signal });
+  const res = await fetch(`${getUsitcBaseUrl()}/releaseList`, { signal });
   if (!res.ok) throw new Error(`USITC releaseList returned HTTP ${res.status}`);
   const list: RawReleaseNode[] = await res.json();
   if (!Array.isArray(list) || list.length === 0) return null;
@@ -112,10 +128,6 @@ function normUnit(s: string): string {
   return (s || "").replace(/\./g, "").trim().toUpperCase();
 }
 
-/**
- * Audits saved 10-digit HTS precedent rows against live USITC schedule to catch
- * retired 10-digit codes, duty rate changes, or statistical UOM changes.
- */
 export async function auditPrecedentAgainstUsitc(
   records: HtsRecord[],
   onProgress?: (checked: number, total: number) => void,
@@ -154,8 +166,8 @@ export async function auditPrecedentAgainstUsitc(
     if (liveU1 && normUnit(record.unit1) !== liveU1) {
       changes.push(`Unit 1: saved "${record.unit1 || "blank"}" → USITC "${liveU1}"`);
     }
-    if (liveU2 && normUnit(record.unit2) !== liveU2) {
-      changes.push(`Unit 2: saved "${record.unit2 || "blank"}" → USITC "${liveU2}"`);
+    if (normUnit(record.unit2) !== liveU2) {
+      changes.push(`Unit 2: saved "${record.unit2 || "blank"}" → USITC "${liveU2 || "none"}"`);
     }
 
     results.push({

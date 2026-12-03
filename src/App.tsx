@@ -4,13 +4,16 @@ import {
   Building2,
   Database,
   FileSpreadsheet,
+  History,
   Moon,
+  RotateCcw,
   Search,
   Sun,
   Users,
   Wrench,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { ActivityView } from "./components/ActivityView";
 import { CommandPalette, type PaletteHit } from "./components/CommandPalette";
 import { DataHubView } from "./components/DataHubView";
 import { EntryBuilderView } from "./components/EntryBuilderView";
@@ -18,8 +21,14 @@ import { LookupView } from "./components/LookupView";
 import { RecordModal, type ModalState } from "./components/RecordModal";
 import { AccountsView, HtsReferenceView, ImportersView } from "./components/TablesViews";
 import { ToolsView } from "./components/ToolsView";
-import { resolveCbpFeeSchedule, type CbpFeeOverride } from "./domain/cbpFees";
-import { evaluateDateExpiry, formatHts, isFullHts10, normalizeHts } from "./domain/tariffs";
+import { resolveCbpFeeSchedule, toLocalIsoDate, type CbpFeeOverride } from "./domain/cbpFees";
+import {
+  evaluateDateExpiry,
+  formatHts,
+  inferDefaultAdditionalDutyPct,
+  isFullHts10,
+  normalizeHts,
+} from "./domain/tariffs";
 import type {
   Account,
   EntryLine,
@@ -30,14 +39,16 @@ import type {
 } from "./domain/types";
 import type { UsitcHtsItem } from "./domain/usitc";
 import { defaultRepository } from "./storage/indexedDbRepository";
+import type { DeleteUndoToken } from "./storage/repository";
 
-type TabId = "lookup" | "entry" | "accounts" | "importers" | "hts" | "tools" | "data";
+type TabId = "lookup" | "entry" | "accounts" | "importers" | "hts" | "tools" | "activity" | "data";
 
 function createBlankWorksheet(): EntryWorksheet {
   return {
     id: crypto.randomUUID(),
     netchbRefNo: "",
     entryType: "01",
+    entryDate: toLocalIsoDate(),
     portOfEntry: "",
     transportMode: "OCEAN",
     importerId: null,
@@ -55,6 +66,11 @@ type DeletePrompt =
   | { kind: "importer"; record: Importer; linkedHtsCount: number }
   | { kind: "hts"; record: HtsRecord }
   | null;
+
+interface ToastState {
+  message: string;
+  undoToken?: DeleteUndoToken;
+}
 
 export function App() {
   const [tab, setTab] = useState<TabId>("lookup");
@@ -76,18 +92,19 @@ export function App() {
   const [reassignAcctId, setReassignAcctId] = useState("");
   const [cascadeDeleteHts, setCascadeDeleteHts] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState<ToastState | null>(null);
   const [theme, setTheme] = useState<"dark" | "light">(() =>
     localStorage.getItem("bd_theme") === "light" ? "light" : "dark",
   );
 
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
+  const notify = useCallback((message: string, undoToken?: DeleteUndoToken) => {
+    setToast({ message, undoToken });
   }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(""), 3800);
+    const ms = toast.undoToken ? 10000 : 3800;
+    const t = setTimeout(() => setToast(null), ms);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -126,7 +143,14 @@ export function App() {
           defaultRepository.loadEntryDraft(),
           defaultRepository.loadCbpFeeOverride(),
         ]);
-        if (draft) setWorksheet(draft);
+        if (draft) {
+          setWorksheet({
+            ...createBlankWorksheet(),
+            ...draft,
+            entryDate: draft.entryDate || toLocalIsoDate(),
+            lines: (draft.lines || []).map((l) => ({ ...l, adcvdCaseNo: l.adcvdCaseNo || "" })),
+          });
+        }
         if (savedOverride) setFeeOverride(savedOverride);
         setReady(true);
         if (migratedFromV1) {
@@ -145,18 +169,35 @@ export function App() {
 
   const feeSchedule = useMemo(() => resolveCbpFeeSchedule(new Date(), feeOverride), [feeOverride]);
 
+  // Exact match with ToolsView's Compliance & Data Hygiene Queue count
   const hygieneCount = useMemo(() => {
     let n = feeSchedule.isStale ? 1 : 0;
     for (const imp of snapshot.importers) {
-      const poaExp = evaluateDateExpiry(imp.poaExpiry);
+      const poaExp = evaluateDateExpiry(imp.poaExpiry, 60);
       if (imp.poaStatus !== "ACTIVE" || poaExp.status === "EXPIRED" || poaExp.status === "EXPIRING_SOON") n++;
+      if (imp.bondType === "CONTINUOUS") {
+        const bondExp = evaluateDateExpiry(imp.bondExpiry, 60);
+        if (bondExp.status === "EXPIRED" || bondExp.status === "EXPIRING_SOON") n++;
+      }
       if (imp.accountIds.length === 0) n++;
     }
     for (const h of snapshot.hts) {
-      if (!isFullHts10(h.htsCode)) n++;
+      if (!isFullHts10(h.htsCode) || !h.countryOfOrigin) n++;
     }
     return n;
   }, [snapshot.importers, snapshot.hts, feeSchedule.isStale]);
+
+  const handleCopyHts = useCallback(
+    async (code: string) => {
+      try {
+        await navigator.clipboard.writeText(code);
+        notify(`Copied HTS ${code}`);
+      } catch {
+        notify(`Could not access clipboard for ${code}`);
+      }
+    },
+    [notify],
+  );
 
   const handleStartEntry = (imp: Importer, primaryAccount?: Account) => {
     const next: EntryWorksheet = {
@@ -190,7 +231,8 @@ export function App() {
       grossWeightKg: 0,
       specialProgram: rec.specialProgram,
       dutyRate: rec.dutyRate,
-      additionalDutyPct: rec.flags.some((f) => f.startsWith("SEC301_")) ? 25 : 0,
+      additionalDutyPct: inferDefaultAdditionalDutyPct(rec.flags, rec.countryOfOrigin),
+      adcvdCaseNo: rec.adcvdCaseNo || "",
       flags: [...rec.flags],
       matchedHtsId: rec.id,
       notes: rec.itemNotes,
@@ -226,6 +268,7 @@ export function App() {
       specialProgram: "",
       dutyRate: item.general,
       additionalDutyPct: 0,
+      adcvdCaseNo: "",
       flags: [],
       matchedHtsId: null,
       notes: item.additionalDuties ? `USITC note: ${item.additionalDuties}` : "",
@@ -261,7 +304,7 @@ export function App() {
       specialProgram: line.specialProgram,
       dutyRate: line.dutyRate,
       flags: line.flags,
-      adcvdCaseNo: "",
+      adcvdCaseNo: line.adcvdCaseNo || "",
       unit1: line.uom1,
       unit2: line.uom2,
       rulingRef: "",
@@ -290,25 +333,39 @@ export function App() {
 
   const executeDelete = async () => {
     if (!deletePrompt) return;
+    let token: DeleteUndoToken | null = null;
+    let label = "";
+
     if (deletePrompt.kind === "account") {
-      await defaultRepository.deleteAccount(deletePrompt.record.id, {
+      token = await defaultRepository.deleteAccount(deletePrompt.record.id, {
         reassignToAccountId: reassignAcctId || null,
       });
-      notify(`Deleted account "${deletePrompt.record.accountName}".`);
+      label = `Deleted account "${deletePrompt.record.accountName}".`;
     } else if (deletePrompt.kind === "importer") {
-      await defaultRepository.deleteImporter(deletePrompt.record.id, {
+      token = await defaultRepository.deleteImporter(deletePrompt.record.id, {
         cascadeHts: cascadeDeleteHts,
       });
       if (selectedImporterId === deletePrompt.record.id) setSelectedImporterId("");
-      notify(`Deleted consignee "${deletePrompt.record.consigneeName}".`);
+      label = `Deleted consignee "${deletePrompt.record.consigneeName}".`;
     } else {
-      await defaultRepository.deleteHts(deletePrompt.record.id);
-      notify(`Deleted HTS ${deletePrompt.record.htsCode}.`);
+      token = await defaultRepository.deleteHts(deletePrompt.record.id);
+      label = `Deleted HTS ${deletePrompt.record.htsCode}.`;
     }
+
     setDeletePrompt(null);
     setReassignAcctId("");
     setCascadeDeleteHts(false);
     await refresh();
+    notify(label, token || undefined);
+  };
+
+  const handleUndoDelete = async () => {
+    if (!toast?.undoToken) return;
+    const tok = toast.undoToken;
+    setToast(null);
+    await defaultRepository.undoDelete(tok);
+    await refresh();
+    notify("Restored deleted record and links.");
   };
 
   return (
@@ -379,6 +436,9 @@ export function App() {
           <Wrench size={14} /> Broker Tools
           {hygieneCount > 0 && <span className="tab-badge">{hygieneCount}</span>}
         </button>
+        <button type="button" className={`tab-btn ${tab === "activity" ? "active" : ""}`} onClick={() => setTab("activity")}>
+          <History size={14} /> Activity
+        </button>
         <button type="button" className={`tab-btn ${tab === "data" ? "active" : ""}`} onClick={() => setTab("data")}>
           <Database size={14} /> Import / Export
         </button>
@@ -401,6 +461,7 @@ export function App() {
                 accounts={snapshot.accounts}
                 importers={snapshot.importers}
                 hts={snapshot.hts}
+                feeSchedule={feeSchedule}
                 selectedImporterId={selectedImporterId}
                 onSelectImporter={setSelectedImporterId}
                 onEditAccount={(a) => setModal({ kind: "account", record: a })}
@@ -409,6 +470,8 @@ export function App() {
                 onNewHtsForImporter={(id) => setModal({ kind: "hts", presetImporterId: id })}
                 onStartEntry={handleStartEntry}
                 onAddHtsToEntry={handleAddHtsToEntry}
+                onCopyHts={handleCopyHts}
+                onOpenTools={() => setTab("tools")}
               />
             )}
 
@@ -419,7 +482,7 @@ export function App() {
                 accounts={snapshot.accounts}
                 importers={snapshot.importers}
                 hts={snapshot.hts}
-                feeSchedule={feeSchedule}
+                feeOverride={feeOverride}
                 onSaveLineToPrecedent={handleSaveLineToPrecedent}
                 onNotify={notify}
               />
@@ -473,6 +536,7 @@ export function App() {
                 onEdit={(h) => setModal({ kind: "hts", record: h })}
                 onDelete={(h) => setDeletePrompt({ kind: "hts", record: h })}
                 onAddToEntry={handleAddHtsToEntry}
+                onCopyHts={handleCopyHts}
               />
             )}
 
@@ -481,7 +545,6 @@ export function App() {
                 accounts={snapshot.accounts}
                 importers={snapshot.importers}
                 hts={snapshot.hts}
-                audit={snapshot.audit}
                 feeSchedule={feeSchedule}
                 onSaveFeeOverride={async (next) => {
                   await defaultRepository.saveCbpFeeOverride(next);
@@ -492,8 +555,8 @@ export function App() {
                   await defaultRepository.saveHts({
                     ...record,
                     dutyRate: live.general || record.dutyRate,
-                    unit1: (live.units[0] || record.unit1).replace(".", "").toUpperCase(),
-                    unit2: (live.units[1] || record.unit2).replace(".", "").toUpperCase(),
+                    unit1: live.units[0] ? live.units[0].replace(".", "").toUpperCase() : record.unit1,
+                    unit2: live.units[1] ? live.units[1].replace(".", "").toUpperCase() : "",
                     verifiedAt: new Date().toISOString().slice(0, 10),
                   });
                   await refresh();
@@ -520,6 +583,8 @@ export function App() {
               />
             )}
 
+            {tab === "activity" && <ActivityView audit={snapshot.audit} />}
+
             {tab === "data" && (
               <DataHubView
                 accounts={snapshot.accounts}
@@ -537,17 +602,21 @@ export function App() {
                   return res;
                 }}
                 onSeedDemo={async () => {
-                  await defaultRepository.seedDemo();
+                  const res = await defaultRepository.seedDemo();
                   await refresh();
-                  notify("Loaded demo accounts, POA importers, and HTS precedent.");
+                  notify(
+                    res.added
+                      ? "Loaded demo accounts, POA importers, and HTS precedent."
+                      : "Demo dataset is already loaded (skipped duplicates).",
+                  );
                 }}
                 onWipeAll={async () => {
-                  if (!window.confirm("Wipe ALL local data? Export a JSON backup first. This cannot be undone.")) return;
                   await defaultRepository.wipeAll();
                   setSelectedImporterId("");
                   setWorksheet(createBlankWorksheet());
+                  setFeeOverride(null);
                   await refresh();
-                  notify("All local workspace data wiped.");
+                  notify("All local workspace data and overrides wiped.");
                 }}
                 onNotify={notify}
               />
@@ -582,6 +651,7 @@ export function App() {
               importerNo: "",
               poaStatus: "ACTIVE",
               poaRefNo: "",
+              poaSignedDate: "",
               poaExpiry: "",
               poaSigner: "",
               bondType: "CONTINUOUS",
@@ -589,6 +659,8 @@ export function App() {
               bondSuretyCode: "",
               bondExpiry: "",
               defaultPort: "",
+              contacts: [],
+              standingDocRequirements: [],
               importantFlags: [],
               importerNotes: "",
             });
@@ -657,6 +729,9 @@ export function App() {
                 Delete HTS line <strong className="mono">{deletePrompt.record.htsCode}</strong>?
               </p>
             )}
+            <div className="hint" style={{ marginTop: 10 }}>
+              You can click <b>Undo</b> in the notification bar right after deleting to restore the record and its links.
+            </div>
             <div className="modal-footer">
               <button type="button" className="btn btn-ghost" onClick={() => setDeletePrompt(null)}>
                 Cancel
@@ -680,7 +755,12 @@ export function App() {
 
       {toast && (
         <div className="toast" role="status">
-          {toast}
+          <span>{toast.message}</span>
+          {toast.undoToken && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={handleUndoDelete}>
+              <RotateCcw size={12} /> Undo
+            </button>
+          )}
         </div>
       )}
     </div>

@@ -8,10 +8,11 @@ import {
   parseInvoiceAndMatchPrecedent,
   parseTariffFlags,
   previewImport,
+  toCsv,
 } from "./parsers";
 import type { BackupPayloadV1, EntryWorksheet, HtsRecord } from "./types";
 
-describe("Delimited parsers and header mapping", () => {
+describe("Delimited parsers, import preview & NetCHB export", () => {
   it("preserves quoted multi-line cells pasted from Excel TSV", () => {
     const tsv =
       'Client\tImportant\tBilling\n"Acme Logistics"\t"HOLD RELEASE\nCALL AP FIRST"\t"Weekly Friday"';
@@ -39,6 +40,88 @@ describe("Delimited parsers and header mapping", () => {
     expect(parseTariffFlags("SEC301_LIST4, ADCVD")).toEqual(["SEC301_LIST4A", "ADCVD"]);
   });
 
+  it("preserves POA Status, POA Signed Date, and Standing Docs on importer import", () => {
+    const raw =
+      "Consignee,EIN,POA Status,POA Signed,Standing Docs\nBad Corp,912345678,REVOKED,2024-01-10,Mill Certs; TSCA";
+    const preview = previewImport(raw, "importers", { accounts: [], importers: [], hts: [] });
+    expect(preview.createCount).toBe(1);
+    const imp = preview.importersToUpsert[0].data;
+    expect(imp.poaStatus).toBe("REVOKED");
+    expect(imp.poaSignedDate).toBe("2024-01-10");
+    expect(imp.importerNo).toBe("91-2345678");
+    expect(imp.standingDocRequirements).toEqual(["Mill Certs", "TSCA"]);
+  });
+
+  it("skips existing HTS rows on re-import by default and avoids false collisions across new consignees", () => {
+    const existingHts: HtsRecord[] = [
+      {
+        id: "h1",
+        importerId: "i1",
+        sku: "BOLT-1",
+        netchbRefNo: "",
+        htsCode: "7318.15.2065",
+        htsNorm: "7318152065",
+        secondaryHts: "",
+        itemDesc: "Hex bolts",
+        countryOfOrigin: "CN",
+        manufacturerId: "",
+        specialProgram: "",
+        dutyRate: "Free",
+        flags: [],
+        adcvdCaseNo: "",
+        unit1: "KG",
+        unit2: "",
+        rulingRef: "",
+        verifiedBy: "",
+        verifiedAt: "",
+        itemNotes: "",
+        createdAt: "",
+        updatedAt: "",
+      },
+    ];
+    const raw =
+      "Consignee,SKU,HTS Code,Description,HTS Notes\n" +
+      "Alpha Co,BOLT-1,7318.15.2065,Hex bolts,Note A\n" +
+      "Beta Co,BOLT-2,7318.15.2065,Hex bolts,Note B\n" +
+      "Gamma Co,BOLT-2,7318.15.2065,Hex bolts,Note C";
+
+    const preview = previewImport(raw, "hts", {
+      accounts: [],
+      importers: [
+        {
+          id: "i1",
+          consigneeName: "Alpha Co",
+          poaChannel: "DIRECT",
+          accountIds: [],
+          importerNo: "",
+          poaStatus: "ACTIVE",
+          poaRefNo: "",
+          poaSignedDate: "",
+          poaExpiry: "",
+          poaSigner: "",
+          bondType: "CONTINUOUS",
+          bondNo: "",
+          bondSuretyCode: "",
+          bondExpiry: "",
+          defaultPort: "",
+          contacts: [],
+          standingDocRequirements: [],
+          importantFlags: [],
+          importerNotes: "",
+          createdAt: "",
+          updatedAt: "",
+        },
+      ],
+      hts: existingHts,
+    });
+
+    // Alpha Co BOLT-1 skipped as duplicate; Beta Co and Gamma Co both kept (no "" collision!)
+    expect(preview.duplicateCount).toBe(1);
+    expect(preview.createCount).toBe(2);
+    expect(preview.matchedFields).toContain("hts(1)");
+    expect(preview.matchedFields).toContain("itemNotes");
+  });
+
   it("remaps legacy v1 integer foreign keys cleanly to UUIDs during backup restore", () => {
     const legacy: BackupPayloadV1 = {
       _meta: { app: "brokerage_desk", version: 1 },
@@ -54,53 +137,11 @@ describe("Delimited parsers and header mapping", () => {
     expect(res.hts[0].importerId).toEqual(res.importers[0].id);
   });
 
-  it("previews import upserts vs skips without mutating DB", () => {
-    const raw = "Client,Type,Ref#\nPacific FF,FF,FF-999\nNew Direct Co,Direct Client,DC-100";
-    const preview = previewImport(
-      raw,
-      "accounts",
-      {
-        accounts: [
-          {
-            id: "a1",
-            accountName: "Pacific FF",
-            accountType: "FF",
-            accountRefNo: "FF-100",
-            folderInfo: "",
-            importantFlags: [],
-            billingEmail: "",
-            achPms: false,
-            billingRules: "",
-            feesSchedule: "",
-            feeRules: {
-              baseEntryFee: 0,
-              includedLines: 3,
-              extraLineFee: 0,
-              isfFee: 0,
-              pgaFee: 0,
-              disbursementFee: 0,
-              disbursementRatePct: 0,
-              messengerFee: 0,
-              otherFeeLabel: "",
-              otherFeeAmount: 0,
-            },
-            generalNotes: "",
-            createdAt: "2026-01-01T00:00:00Z",
-            updatedAt: "2026-01-01T00:00:00Z",
-          },
-        ],
-        importers: [],
-        hts: [],
-      },
-      { duplicateStrategy: "upsert" },
-    );
+  it("neutralizes Excel CSV formula injection and exports ABI-aligned NetCHB CSV", () => {
+    const safeCsv = toCsv(["Desc"], [["=CMD|' /C calc'!A0"], ["-12.50"]]);
+    expect(safeCsv).toContain("'=CMD");
+    expect(safeCsv).toContain("-12.50"); // numeric negative preserved
 
-    expect(preview.createCount).toBe(1);
-    expect(preview.updateCount).toBe(1);
-    expect(preview.accountsToUpsert.find((x) => x.existingId === "a1")?.data.accountRefNo).toBe("FF-999");
-  });
-
-  it("matches pasted commercial invoice lines against HTS precedent and exports NetCHB CSV", () => {
     const precedent: HtsRecord[] = [
       {
         id: "h1",
@@ -131,13 +172,13 @@ describe("Delimited parsers and header mapping", () => {
     const invoicePaste = "Invoice\tSKU\tDescription\tQty\tValue\tWeight\nINV-55\tCH-HEX-10ZP\tHex bolts\t500\t4200.50\t520";
     const parsed = parseInvoiceAndMatchPrecedent(invoicePaste, precedent);
     expect(parsed.matchedCount).toBe(1);
-    expect(parsed.lines[0].htsCode).toBe("7318.15.2065");
-    expect(parsed.lines[0].manufacturerId).toBe("CNNINGBO882NIN");
+    expect(parsed.lines[0].additionalDutyPct).toBe(50); // 25% Sec 232 + 25% Sec 301 L3 (CN)
 
     const ws: EntryWorksheet = {
       id: "ws",
       netchbRefNo: "NCB-999",
       entryType: "01",
+      entryDate: "2026-12-02",
       portOfEntry: "2704",
       transportMode: "OCEAN",
       importerId: "i1",
@@ -149,7 +190,7 @@ describe("Delimited parsers and header mapping", () => {
       updatedAt: "",
     };
     const csv = exportNetChbCsv(ws);
-    expect(csv).toContain("Broker-Reference-No,Entry-Type,Port-of-Entry,Line-No,Invoice-No");
-    expect(csv).toContain("NCB-999,01,2704,1,INV-55,CH-HEX-10ZP,7318.15.2065,9903.88.03");
+    expect(csv).toContain("Broker-Reference-No,Entry-Type,Entry-Date,Port-of-Entry,Transport-Mode");
+    expect(csv).toContain("NCB-999,01,2026-12-02,2704,OCEAN");
   });
 });

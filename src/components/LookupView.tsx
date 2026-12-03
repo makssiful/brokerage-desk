@@ -1,5 +1,17 @@
-import { AlertTriangle, FileSpreadsheet, Pencil, Plus, Search, ShieldAlert } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  FileCheck2,
+  FileSpreadsheet,
+  Pencil,
+  Plus,
+  Search,
+  ShieldAlert,
+  UserRound,
+} from "lucide-react";
 import { useMemo, useState } from "react";
+import type { ResolvedCbpFeeSchedule } from "../domain/cbpFees";
 import { evaluateDateExpiry } from "../domain/tariffs";
 import type { Account, HtsRecord, Importer } from "../domain/types";
 import { FlagPills } from "./FlagPills";
@@ -8,6 +20,7 @@ export function LookupView({
   accounts,
   importers,
   hts,
+  feeSchedule,
   selectedImporterId,
   onSelectImporter,
   onEditAccount,
@@ -16,10 +29,13 @@ export function LookupView({
   onNewHtsForImporter,
   onStartEntry,
   onAddHtsToEntry,
+  onCopyHts,
+  onOpenTools,
 }: {
   accounts: Account[];
   importers: Importer[];
   hts: HtsRecord[];
+  feeSchedule: ResolvedCbpFeeSchedule;
   selectedImporterId: string;
   onSelectImporter: (id: string) => void;
   onEditAccount: (acct: Account) => void;
@@ -28,14 +44,93 @@ export function LookupView({
   onNewHtsForImporter: (importerId: string) => void;
   onStartEntry: (importer: Importer, primaryAccount?: Account) => void;
   onAddHtsToEntry: (htsRec: HtsRecord, importer: Importer) => void;
+  onCopyHts: (code: string) => void;
+  onOpenTools: () => void;
 }) {
   const [pickerText, setPickerText] = useState("");
   const [openList, setOpenList] = useState(false);
+  const [copiedId, setCopiedId] = useState("");
 
   const selectedImporter = useMemo(
     () => importers.find((i) => i.id === selectedImporterId),
     [importers, selectedImporterId],
   );
+
+  // Home-screen "Needs Attention" queue (expired POAs, POAs expiring <=60d, expired/expiring Bonds, stale CBP fees)
+  const needsAttention = useMemo(() => {
+    const items: Array<{
+      id: string;
+      severity: "bad" | "warn";
+      badge: string;
+      title: string;
+      detail: string;
+      importer?: Importer;
+      onAction: () => void;
+      actionLabel: string;
+    }> = [];
+
+    if (feeSchedule.isStale && feeSchedule.staleReason) {
+      items.push({
+        id: "stale-fees",
+        severity: "warn",
+        badge: "CBP Fees",
+        title: `FY${feeSchedule.fiscalYear} MPF Schedule Outdated`,
+        detail: feeSchedule.staleReason,
+        onAction: onOpenTools,
+        actionLabel: "Update",
+      });
+    }
+
+    for (const imp of importers) {
+      const poaExp = evaluateDateExpiry(imp.poaExpiry, 60);
+      if (imp.poaStatus !== "ACTIVE" || poaExp.status === "EXPIRED") {
+        items.push({
+          id: `poa-exp-${imp.id}`,
+          severity: "bad",
+          badge: "POA Expired",
+          title: imp.consigneeName,
+          detail:
+            poaExp.status === "EXPIRED"
+              ? `POA expired ${Math.abs(poaExp.daysRemaining || 0)} day(s) ago (${imp.poaExpiry})`
+              : `POA status is ${imp.poaStatus}`,
+          importer: imp,
+          onAction: () => onSelectImporter(imp.id),
+          actionLabel: "Open",
+        });
+      } else if (poaExp.status === "EXPIRING_SOON") {
+        items.push({
+          id: `poa-soon-${imp.id}`,
+          severity: "warn",
+          badge: "POA ≤ 60d",
+          title: imp.consigneeName,
+          detail: `POA expires in ${poaExp.daysRemaining} day(s) (${imp.poaExpiry})`,
+          importer: imp,
+          onAction: () => onSelectImporter(imp.id),
+          actionLabel: "Open",
+        });
+      }
+
+      if (imp.bondType === "CONTINUOUS") {
+        const bondExp = evaluateDateExpiry(imp.bondExpiry, 60);
+        if (bondExp.status === "EXPIRED" || bondExp.status === "EXPIRING_SOON") {
+          items.push({
+            id: `bond-${imp.id}`,
+            severity: bondExp.status === "EXPIRED" ? "bad" : "warn",
+            badge: bondExp.status === "EXPIRED" ? "Bond Expired" : "Bond ≤ 60d",
+            title: imp.consigneeName,
+            detail:
+              bondExp.status === "EXPIRED"
+                ? `Continuous Bond expired on ${imp.bondExpiry}`
+                : `Continuous Bond expires in ${bondExp.daysRemaining} day(s) (${imp.bondExpiry})`,
+            importer: imp,
+            onAction: () => onSelectImporter(imp.id),
+            actionLabel: "Open",
+          });
+        }
+      }
+    }
+    return items;
+  }, [importers, feeSchedule, onSelectImporter, onOpenTools]);
 
   const filteredImporters = useMemo(() => {
     const q = pickerText.trim().toLowerCase();
@@ -62,6 +157,11 @@ export function LookupView({
     return hts.filter((h) => h.importerId === selectedImporter.id);
   }, [hts, selectedImporter]);
 
+  const poaExp = useMemo(
+    () => (selectedImporter ? evaluateDateExpiry(selectedImporter.poaExpiry, 60) : null),
+    [selectedImporter],
+  );
+
   const allAlerts = useMemo(() => {
     if (!selectedImporter) return [];
     const list: Array<{ tone: "bad" | "warn"; text: string }> = [];
@@ -76,30 +176,35 @@ export function LookupView({
     if (selectedImporter.poaStatus !== "ACTIVE") {
       list.push({ tone: "bad", text: `POA Status is ${selectedImporter.poaStatus}` });
     }
-    const poaExp = evaluateDateExpiry(selectedImporter.poaExpiry);
-    if (poaExp.status === "EXPIRED") {
+    if (poaExp?.status === "EXPIRED") {
       list.push({ tone: "bad", text: `POA EXPIRED on ${selectedImporter.poaExpiry}` });
-    } else if (poaExp.status === "EXPIRING_SOON") {
+    } else if (poaExp?.status === "EXPIRING_SOON") {
       list.push({
         tone: "warn",
-        text: `POA expires in ${poaExp.daysRemaining} days (${selectedImporter.poaExpiry})`,
+        text: `POA expires in ${poaExp.daysRemaining} day(s) (${selectedImporter.poaExpiry})`,
       });
     }
     if (selectedImporter.bondType === "NONE") {
       list.push({ tone: "warn", text: "No Continuous Bond on file — Single Transaction Bond required" });
     } else if (selectedImporter.bondType === "CONTINUOUS") {
-      const bondExp = evaluateDateExpiry(selectedImporter.bondExpiry);
+      const bondExp = evaluateDateExpiry(selectedImporter.bondExpiry, 60);
       if (bondExp.status === "EXPIRED") {
         list.push({ tone: "bad", text: `Continuous Bond EXPIRED on ${selectedImporter.bondExpiry}` });
       } else if (bondExp.status === "EXPIRING_SOON") {
         list.push({
           tone: "warn",
-          text: `Continuous Bond expires in ${bondExp.daysRemaining} days (${selectedImporter.bondExpiry})`,
+          text: `Continuous Bond expires in ${bondExp.daysRemaining} day(s) (${selectedImporter.bondExpiry})`,
         });
       }
     }
     return list;
-  }, [selectedImporter, linkedAccounts]);
+  }, [selectedImporter, linkedAccounts, poaExp]);
+
+  const handleCopy = (id: string, code: string) => {
+    onCopyHts(code);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId((prev) => (prev === id ? "" : prev)), 1500);
+  };
 
   return (
     <div>
@@ -191,17 +296,65 @@ export function LookupView({
             </button>
           </>
         ) : (
-          <span className="muted">Pick a consignee to see compliance alerts, billing rules, POA/Bond status, and HTS precedent.</span>
+          <span className="muted">Pick a consignee (or press Ctrl+K) to open flags, billing, POA/Bond, and HTS precedent.</span>
         )}
       </div>
 
+      {/* Home Screen "Needs Attention" Panel (visible on Home when no consignee selected, or compactly when items exist) */}
       {!selectedImporter && (
-        <div className="card empty">
-          {importers.length === 0 ? (
-            <>No consignees yet. Load demo rows on the <b>Import / Export</b> tab or add a POA importer.</>
-          ) : (
-            <>Select a consignee above (or press <span className="mono">Ctrl+K</span>) to open their brokerage dossier.</>
+        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          {needsAttention.length > 0 && (
+            <div className="card card-flush">
+              <div className="card-header" style={{ padding: "12px 14px", marginBottom: 0 }}>
+                <h3>
+                  <AlertTriangle size={13} style={{ verticalAlign: "middle", marginRight: 5, color: "var(--warn)" }} />
+                  Needs Attention — {needsAttention.length} {needsAttention.length === 1 ? "item" : "items"}
+                </h3>
+                <span className="hint">Expired &amp; expiring within 60 days</span>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Alert</th>
+                      <th>Consignee / Area</th>
+                      <th>Detail</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {needsAttention.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <span className={`pill ${item.severity}`}>{item.badge}</span>
+                        </td>
+                        <td>
+                          <strong>{item.title}</strong>
+                        </td>
+                        <td className="muted">{item.detail}</td>
+                        <td style={{ whiteSpace: "nowrap" }}>
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={item.onAction}>
+                            {item.actionLabel}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
+
+          <div className="card empty">
+            {importers.length === 0 ? (
+              <>No consignees yet. Load demo rows on the <b>Import / Export</b> tab or add a POA importer.</>
+            ) : (
+              <>
+                Select a consignee above (or press <span className="mono">Ctrl+K</span>) to open their brokerage dossier.
+                {needsAttention.length === 0 && " All POAs and bonds are current beyond 60 days."}
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -277,35 +430,65 @@ export function LookupView({
                 <h3>Billing &amp; Fees</h3>
                 {primaryAccount?.achPms && <span className="pill ok">ACH / PMS</span>}
               </div>
-              <div className="kv">
-                <b>AP Email</b>
-                <span className="mono">{primaryAccount?.billingEmail || "—"}</span>
-              </div>
-              <div className="kv">
-                <b>Rules</b>
-                <span>{primaryAccount?.billingRules || "—"}</span>
-              </div>
-              <div className="kv">
-                <b>Fees</b>
-                <span>
-                  {primaryAccount?.feesSchedule ||
-                    (primaryAccount?.feeRules.baseEntryFee
-                      ? `Entry $${primaryAccount.feeRules.baseEntryFee} (${primaryAccount.feeRules.includedLines} lines incl.)`
-                      : "—")}
-                </span>
-              </div>
+              {linkedAccounts.length === 0 ? (
+                <div className="muted">—</div>
+              ) : (
+                linkedAccounts.map((acct, idx) => (
+                  <div
+                    key={acct.id}
+                    style={{
+                      paddingTop: idx > 0 ? 8 : 0,
+                      marginTop: idx > 0 ? 8 : 0,
+                      borderTop: idx > 0 ? "1px solid var(--border)" : "none",
+                    }}
+                  >
+                    {linkedAccounts.length > 1 && (
+                      <div className="hint" style={{ fontWeight: 600 }}>{acct.accountName}</div>
+                    )}
+                    <div className="kv">
+                      <b>AP Email</b>
+                      <span className="mono">{acct.billingEmail || "—"}</span>
+                    </div>
+                    <div className="kv">
+                      <b>Rules</b>
+                      <span>{acct.billingRules || "—"}</span>
+                    </div>
+                    <div className="kv">
+                      <b>Fees</b>
+                      <span>
+                        {acct.feesSchedule ||
+                          (acct.feeRules.baseEntryFee
+                            ? `Entry $${acct.feeRules.baseEntryFee} (${acct.feeRules.includedLines} lines incl.)`
+                            : "—")}
+                      </span>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
 
             <div className="card">
               <div className="card-header">
                 <h3>POA &amp; Bond</h3>
-                <span className={`pill ${selectedImporter.poaStatus === "ACTIVE" ? "ok" : "bad"}`}>
-                  {selectedImporter.poaStatus}
+                <span
+                  className={`pill ${
+                    selectedImporter.poaStatus === "ACTIVE" && poaExp?.status !== "EXPIRED"
+                      ? poaExp?.status === "EXPIRING_SOON"
+                        ? "warn"
+                        : "ok"
+                      : "bad"
+                  }`}
+                >
+                  {poaExp?.status === "EXPIRED" ? "EXPIRED" : selectedImporter.poaStatus}
                 </span>
               </div>
               <div className="kv">
                 <b>IOR / EIN</b>
                 <span className="mono">{selectedImporter.importerNo || "—"}</span>
+              </div>
+              <div className="kv">
+                <b>POA Signed</b>
+                <span className="mono">{selectedImporter.poaSignedDate || "—"}</span>
               </div>
               <div className="kv">
                 <b>POA Ref</b>
@@ -330,13 +513,43 @@ export function LookupView({
 
             <div className="card">
               <div className="card-header">
-                <h3>Desk Notes</h3>
+                <h3>Standing Docs, Contacts &amp; Notes</h3>
               </div>
+              {(selectedImporter.standingDocRequirements || []).length > 0 && (
+                <div style={{ marginBottom: 8 }}>
+                  <div className="hint" style={{ fontWeight: 600, marginBottom: 4 }}>
+                    <FileCheck2 size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                    STANDING DOC REQUIREMENTS
+                  </div>
+                  {selectedImporter.standingDocRequirements.map((d, i) => (
+                    <span key={i} className="pill teal">{d}</span>
+                  ))}
+                </div>
+              )}
+              {(selectedImporter.contacts || []).length > 0 && (
+                <div style={{ marginBottom: 8 }}>
+                  <div className="hint" style={{ fontWeight: 600, marginBottom: 4 }}>
+                    <UserRound size={12} style={{ verticalAlign: "middle", marginRight: 4 }} />
+                    CONTACTS
+                  </div>
+                  {selectedImporter.contacts.map((c, i) => (
+                    <div key={i} style={{ fontSize: 12, marginBottom: 3 }}>
+                      <strong>{c.name}</strong>
+                      {c.role ? <span className="muted"> ({c.role})</span> : null}
+                      {c.email || c.phone ? (
+                        <div className="mono muted" style={{ fontSize: 11 }}>
+                          {[c.email, c.phone].filter(Boolean).join(" · ")}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="kv">
                 <b>Consignee</b>
                 <span>{selectedImporter.importerNotes || "—"}</span>
               </div>
-              <div className="kv" style={{ marginTop: 8 }}>
+              <div className="kv" style={{ marginTop: 6 }}>
                 <b>Account</b>
                 <span>{primaryAccount?.generalNotes || "—"}</span>
               </div>
@@ -347,6 +560,9 @@ export function LookupView({
             <div className="card-header" style={{ padding: "12px 14px", marginBottom: 0 }}>
               <h3>
                 Classification Precedent — {precedent.length} line{precedent.length === 1 ? "" : "s"}
+                <span className="hint" style={{ textTransform: "none", marginLeft: 8, fontWeight: 400 }}>
+                  (click any HTS code to copy)
+                </span>
               </h3>
               <button
                 type="button"
@@ -378,7 +594,15 @@ export function LookupView({
                     {precedent.map((h) => (
                       <tr key={h.id}>
                         <td className="mono">
-                          <strong>{h.htsCode}</strong>
+                          <button
+                            type="button"
+                            className="copy-code-btn mono"
+                            title="Click to copy HTS code"
+                            onClick={() => handleCopy(h.id, h.htsCode)}
+                          >
+                            <strong>{h.htsCode}</strong>
+                            {copiedId === h.id ? <Check size={12} style={{ color: "var(--ok)" }} /> : <Copy size={11} className="muted" />}
+                          </button>
                           {h.secondaryHts && (
                             <div className="muted" style={{ fontSize: 11 }}>
                               + {h.secondaryHts}

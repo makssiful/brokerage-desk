@@ -6,17 +6,19 @@ import {
   Download,
   FileSpreadsheet,
   Plus,
+  Tags,
   Trash2,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import type { ResolvedCbpFeeSchedule } from "../domain/cbpFees";
+import { useEffect, useMemo, useState } from "react";
+import { resolveCbpFeeSchedule, toLocalIsoDate, type CbpFeeOverride } from "../domain/cbpFees";
 import { exportNetChbCsv, parseInvoiceAndMatchPrecedent } from "../domain/parsers";
 import {
   buildPreEntryChecklist,
   estimateBrokerageBilling,
   estimateEntryDuties,
   formatHts,
-  validateEntryLines,
+  inferDefaultAdditionalDutyPct,
+  validateEntryWorksheet,
 } from "../domain/tariffs";
 import {
   DEFAULT_FEE_RULES,
@@ -27,7 +29,7 @@ import {
   type Importer,
   type TransportMode,
 } from "../domain/types";
-import { FlagPills } from "./FlagPills";
+import { FlagPicker, FlagPills } from "./FlagPills";
 
 function downloadText(filename: string, content: string, mime = "text/csv;charset=utf-8") {
   const blob = new Blob([content], { type: mime });
@@ -45,7 +47,7 @@ export function EntryBuilderView({
   accounts,
   importers,
   hts,
-  feeSchedule,
+  feeOverride,
   onSaveLineToPrecedent,
   onNotify,
 }: {
@@ -54,7 +56,7 @@ export function EntryBuilderView({
   accounts: Account[];
   importers: Importer[];
   hts: HtsRecord[];
-  feeSchedule: ResolvedCbpFeeSchedule;
+  feeOverride: CbpFeeOverride | null;
   onSaveLineToPrecedent: (line: EntryLine, importerId: string | null, netchbRefNo: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }) {
@@ -62,6 +64,12 @@ export function EntryBuilderView({
   const [showPaste, setShowPaste] = useState(false);
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [precedentPick, setPrecedentPick] = useState("");
+  const [editingFlagsLineId, setEditingFlagsLineId] = useState<string | null>(null);
+
+  // Reset checklist checkmarks when switching consignees so old checks don't bleed across entries
+  useEffect(() => {
+    setCheckedIds({});
+  }, [worksheet.importerId]);
 
   const selectedImporter = useMemo(
     () => importers.find((i) => i.id === worksheet.importerId),
@@ -81,6 +89,12 @@ export function EntryBuilderView({
     [hts, worksheet.importerId],
   );
 
+  // Resolve effective CBP FY schedule specifically for this entry's entryDate
+  const feeSchedule = useMemo(
+    () => resolveCbpFeeSchedule(worksheet.entryDate || toLocalIsoDate(), feeOverride),
+    [worksheet.entryDate, feeOverride],
+  );
+
   const duties = useMemo(() => estimateEntryDuties(worksheet, feeSchedule), [worksheet, feeSchedule]);
   const billing = useMemo(
     () =>
@@ -92,7 +106,8 @@ export function EntryBuilderView({
     [selectedAccount, worksheet, duties.totalCbpEstimated],
   );
 
-  const issues = useMemo(() => validateEntryLines(worksheet.lines), [worksheet.lines]);
+  const issues = useMemo(() => validateEntryWorksheet(worksheet), [worksheet]);
+  const headerIssues = issues.filter((i) => i.lineNo === 0);
   const checklist = useMemo(
     () => buildPreEntryChecklist(selectedImporter, selectedAccount, worksheet.lines),
     [selectedImporter, selectedAccount, worksheet.lines],
@@ -110,7 +125,8 @@ export function EntryBuilderView({
     onChange({
       ...worksheet,
       importerId: importerId || null,
-      accountId: imp?.accountIds[0] || worksheet.accountId,
+      // Explicitly reset accountId to this importer's primary account (or null if unlinked) to prevent misbilling
+      accountId: imp?.accountIds[0] || null,
       portOfEntry: imp?.defaultPort || worksheet.portOfEntry,
       updatedAt: new Date().toISOString(),
     });
@@ -136,6 +152,7 @@ export function EntryBuilderView({
       specialProgram: "",
       dutyRate: "",
       additionalDutyPct: 0,
+      adcvdCaseNo: "",
       flags: [],
       matchedHtsId: null,
       notes: "",
@@ -164,7 +181,8 @@ export function EntryBuilderView({
       grossWeightKg: 0,
       specialProgram: rec.specialProgram,
       dutyRate: rec.dutyRate,
-      additionalDutyPct: rec.flags.some((f) => f.startsWith("SEC301_")) ? 25 : 0,
+      additionalDutyPct: inferDefaultAdditionalDutyPct(rec.flags, rec.countryOfOrigin),
+      adcvdCaseNo: rec.adcvdCaseNo || "",
       flags: [...rec.flags],
       matchedHtsId: rec.id,
       notes: rec.itemNotes,
@@ -208,7 +226,7 @@ export function EntryBuilderView({
       onNotify("Add at least one entry line before exporting.");
       return;
     }
-    const csv = exportNetChbCsv(worksheet);
+    const csv = exportNetChbCsv(worksheet, selectedImporter);
     const ref = (worksheet.netchbRefNo || selectedImporter?.consigneeName || "entry")
       .replace(/[^a-zA-Z0-9_-]+/g, "_")
       .slice(0, 32);
@@ -220,9 +238,9 @@ export function EntryBuilderView({
     const summaryLines = [
       `NETCHB ENTRY SUMMARY — ${worksheet.netchbRefNo || "(Unassigned Ref)"}`,
       `Consignee: ${selectedImporter?.consigneeName || "—"} (EIN: ${selectedImporter?.importerNo || "—"})`,
-      `Account: ${selectedAccount?.accountName || "—"} | Port: ${worksheet.portOfEntry || "—"} | Type: ${worksheet.entryType} | Mode: ${worksheet.transportMode}`,
+      `Account: ${selectedAccount?.accountName || "—"} | Entry Date: ${worksheet.entryDate || toLocalIsoDate()} | Port: ${worksheet.portOfEntry || "—"} | Type: ${worksheet.entryType} | Mode: ${worksheet.transportMode}`,
       `Lines: ${worksheet.lines.length} | Entered Value: $${duties.totalEnteredValue.toFixed(2)}`,
-      `Est. CBP (Duty + Addl + MPF + HMF): $${duties.totalCbpEstimated.toFixed(2)} (Base $${duties.baseDuty.toFixed(2)}, Addl $${duties.additionalDuty.toFixed(2)}, MPF $${duties.mpf.toFixed(2)}, HMF $${duties.hmf.toFixed(2)})`,
+      `Est. CBP (${feeSchedule.citation}): $${duties.totalCbpEstimated.toFixed(2)} (Base $${duties.baseDuty.toFixed(2)}, Addl $${duties.additionalDuty.toFixed(2)}, MPF $${duties.mpf.toFixed(2)}, HMF $${duties.hmf.toFixed(2)})`,
       `Est. Brokerage Fees: $${billing.totalBrokerageFees.toFixed(2)}`,
       ...(checklist.length
         ? ["", "PRE-ENTRY CHECKLIST:", ...checklist.map((c) => `- [${checkedIds[c.id] ? "x" : " "}] ${c.text}`)]
@@ -235,6 +253,10 @@ export function EntryBuilderView({
       onNotify("Clipboard blocked — export CSV instead.");
     }
   };
+
+  const editingFlagsLine = editingFlagsLineId
+    ? worksheet.lines.find((l) => l.id === editingFlagsLineId)
+    : undefined;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
@@ -275,7 +297,7 @@ export function EntryBuilderView({
             <label>Billing Account / Forwarder</label>
             <select
               className="input"
-              value={worksheet.accountId || selectedAccount?.id || ""}
+              value={worksheet.accountId || ""}
               onChange={(e) => updateField("accountId", e.target.value || null)}
             >
               <option value="">— none —</option>
@@ -305,30 +327,39 @@ export function EntryBuilderView({
               <option value="01">01 — Consumption (Formal)</option>
               <option value="03">03 — Consumption AD/CVD</option>
               <option value="11">11 — Informal (≤ $2,500)</option>
-              <option value="23">23 — Temporary Importation (TIB)</option>
+              <option value="23">23 — Temporary Importation (TIB — Duty/MPF Exempt)</option>
             </select>
           </div>
           <div className="field">
-            <label>Port of Entry (4-Digit CBP)</label>
+            <label>Entry / Import Date (drives CBP FY MPF)</label>
             <input
-              className="input mono"
-              value={worksheet.portOfEntry}
-              onChange={(e) => updateField("portOfEntry", e.target.value)}
-              placeholder="e.g., 2704 (LA/LB)"
+              type="date"
+              className="input"
+              value={worksheet.entryDate || toLocalIsoDate()}
+              onChange={(e) => updateField("entryDate", e.target.value)}
             />
           </div>
           <div className="field">
-            <label>Transport Mode</label>
-            <select
-              className="input"
-              value={worksheet.transportMode}
-              onChange={(e) => updateField("transportMode", e.target.value as TransportMode)}
-            >
-              <option value="OCEAN">OCEAN (HMF 0.125% applies)</option>
-              <option value="AIR">AIR (No HMF)</option>
-              <option value="TRUCK">TRUCK (No HMF)</option>
-              <option value="RAIL">RAIL (No HMF)</option>
-            </select>
+            <label>Port of Entry &amp; Mode</label>
+            <div style={{ display: "flex", gap: 6 }}>
+              <input
+                className="input mono"
+                style={{ width: 96 }}
+                value={worksheet.portOfEntry}
+                onChange={(e) => updateField("portOfEntry", e.target.value)}
+                placeholder="2704"
+              />
+              <select
+                className="input"
+                value={worksheet.transportMode}
+                onChange={(e) => updateField("transportMode", e.target.value as TransportMode)}
+              >
+                <option value="OCEAN">OCEAN (HMF 0.125%)</option>
+                <option value="AIR">AIR (No HMF)</option>
+                <option value="TRUCK">TRUCK (No HMF)</option>
+                <option value="RAIL">RAIL (No HMF)</option>
+              </select>
+            </div>
           </div>
         </div>
 
@@ -362,12 +393,30 @@ export function EntryBuilderView({
             type="button"
             className="btn btn-danger btn-sm"
             disabled={worksheet.lines.length === 0}
-            onClick={() => updateField("lines", [])}
+            onClick={() => {
+              updateField("lines", []);
+              setCheckedIds({});
+            }}
           >
             Clear Lines
           </button>
         </div>
       </div>
+
+      {/* Header-level Validation Errors (e.g. Type 11 > $2,500 or AD/CVD without Type 03) */}
+      {headerIssues.length > 0 && (
+        <div className={`banner ${headerIssues.some((i) => i.severity === "error") ? "bad" : "warn"}`}>
+          <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 1 }} />
+          <div>
+            <strong>Entry Header Validation:</strong>
+            <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+              {headerIssues.map((i, idx) => (
+                <li key={idx}>{i.message}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
 
       {/* Optional Commercial Invoice Paste Helper */}
       {showPaste && (
@@ -418,7 +467,7 @@ export function EntryBuilderView({
           <div className="stat-val num">
             ${(duties.baseDuty + duties.additionalDuty).toLocaleString("en-US", { minimumFractionDigits: 2 })}
           </div>
-          <div className="hint">Supports %, ¢/kg, $/unit &amp; compound</div>
+          <div className="hint">Supports %, ¢/kg, $/unit, SPI &amp; TIB</div>
         </div>
         <div className="stat-box">
           <div className="stat-label">MPF + HMF</div>
@@ -505,11 +554,11 @@ export function EntryBuilderView({
                   <th>Inv / SKU</th>
                   <th>10-Digit HTS / Ch.99</th>
                   <th>Commercial Description</th>
-                  <th>COO / MID</th>
-                  <th>Value ($)</th>
-                  <th>Qty1 / UOM1</th>
+                  <th>COO / MID / SPI</th>
+                  <th>Value / GW</th>
+                  <th>Qty1+UOM1 / Qty2+UOM2</th>
                   <th>Duty / Addl %</th>
-                  <th>Flags</th>
+                  <th>Flags / ADCVD</th>
                   <th></th>
                 </tr>
               </thead>
@@ -520,7 +569,7 @@ export function EntryBuilderView({
                   return (
                     <tr key={l.id}>
                       <td className="mono">{l.lineNo}</td>
-                      <td style={{ minWidth: 115 }}>
+                      <td style={{ minWidth: 110 }}>
                         <input
                           className="input input-sm mono"
                           value={l.invoiceNo}
@@ -535,7 +584,7 @@ export function EntryBuilderView({
                           placeholder="SKU"
                         />
                       </td>
-                      <td style={{ minWidth: 135 }}>
+                      <td style={{ minWidth: 130 }}>
                         <input
                           className="input input-sm mono"
                           value={l.htsCode}
@@ -548,10 +597,10 @@ export function EntryBuilderView({
                           style={{ marginTop: 4 }}
                           value={l.secondaryHts}
                           onChange={(e) => updateLine(l.id, { secondaryHts: e.target.value })}
-                          placeholder="Ch.99 (opt)"
+                          placeholder="Ch.99 (; sep)"
                         />
                       </td>
-                      <td style={{ minWidth: 210 }}>
+                      <td style={{ minWidth: 200 }}>
                         <input
                           className="input input-sm"
                           value={l.description}
@@ -580,15 +629,27 @@ export function EntryBuilderView({
                         )}
                       </td>
                       <td style={{ minWidth: 135 }}>
-                        <input
-                          className="input input-sm mono"
-                          value={l.countryOfOrigin}
-                          maxLength={2}
-                          onChange={(e) =>
-                            updateLine(l.id, { countryOfOrigin: e.target.value.toUpperCase() })
-                          }
-                          placeholder="COO (CN)"
-                        />
+                        <div style={{ display: "flex", gap: 4 }}>
+                          <input
+                            className="input input-sm mono"
+                            style={{ width: 54 }}
+                            value={l.countryOfOrigin}
+                            maxLength={2}
+                            onChange={(e) =>
+                              updateLine(l.id, { countryOfOrigin: e.target.value.toUpperCase() })
+                            }
+                            placeholder="COO"
+                          />
+                          <input
+                            className="input input-sm mono"
+                            value={l.specialProgram}
+                            onChange={(e) =>
+                              updateLine(l.id, { specialProgram: e.target.value.toUpperCase() })
+                            }
+                            placeholder="SPI (S)"
+                            title="Special Program Indicator (e.g. S for USMCA, KR, AU)"
+                          />
+                        </div>
                         <input
                           className="input input-sm mono"
                           style={{ marginTop: 4 }}
@@ -599,7 +660,7 @@ export function EntryBuilderView({
                           placeholder="MID (15 chars)"
                         />
                       </td>
-                      <td style={{ minWidth: 95 }}>
+                      <td style={{ minWidth: 92 }}>
                         <input
                           type="number"
                           step="0.01"
@@ -608,7 +669,7 @@ export function EntryBuilderView({
                           onChange={(e) =>
                             updateLine(l.id, { enteredValue: Number(e.target.value) || 0 })
                           }
-                          placeholder="0.00"
+                          placeholder="Value $"
                         />
                         <input
                           type="number"
@@ -622,30 +683,50 @@ export function EntryBuilderView({
                           placeholder="GW kg"
                         />
                       </td>
-                      <td style={{ minWidth: 92 }}>
-                        <input
-                          type="number"
-                          className="input input-sm mono"
-                          value={l.quantity1 || ""}
-                          onChange={(e) =>
-                            updateLine(l.id, { quantity1: Number(e.target.value) || 0 })
-                          }
-                          placeholder="Qty1"
-                        />
-                        <input
-                          className="input input-sm mono"
-                          style={{ marginTop: 4 }}
-                          value={l.uom1}
-                          onChange={(e) => updateLine(l.id, { uom1: e.target.value.toUpperCase() })}
-                          placeholder="KG / NO"
-                        />
+                      <td style={{ minWidth: 135 }}>
+                        <div style={{ display: "flex", gap: 4 }}>
+                          <input
+                            type="number"
+                            className="input input-sm mono"
+                            value={l.quantity1 || ""}
+                            onChange={(e) =>
+                              updateLine(l.id, { quantity1: Number(e.target.value) || 0 })
+                            }
+                            placeholder="Qty1"
+                          />
+                          <input
+                            className="input input-sm mono"
+                            style={{ width: 56 }}
+                            value={l.uom1}
+                            onChange={(e) => updateLine(l.id, { uom1: e.target.value.toUpperCase() })}
+                            placeholder="UOM1"
+                          />
+                        </div>
+                        <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
+                          <input
+                            type="number"
+                            className="input input-sm mono"
+                            value={l.quantity2 || ""}
+                            onChange={(e) =>
+                              updateLine(l.id, { quantity2: Number(e.target.value) || 0 })
+                            }
+                            placeholder="Qty2"
+                          />
+                          <input
+                            className="input input-sm mono"
+                            style={{ width: 56 }}
+                            value={l.uom2}
+                            onChange={(e) => updateLine(l.id, { uom2: e.target.value.toUpperCase() })}
+                            placeholder="UOM2"
+                          />
+                        </div>
                       </td>
                       <td style={{ minWidth: 90 }}>
                         <input
                           className="input input-sm mono"
                           value={l.dutyRate}
                           onChange={(e) => updateLine(l.id, { dutyRate: e.target.value })}
-                          placeholder="e.g. 2.5%"
+                          placeholder="2.5%"
                         />
                         <input
                           type="number"
@@ -659,8 +740,28 @@ export function EntryBuilderView({
                           placeholder="Addl %"
                         />
                       </td>
-                      <td style={{ minWidth: 110 }}>
-                        <FlagPills flags={l.flags} />
+                      <td style={{ minWidth: 120 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+                          <FlagPills flags={l.flags} />
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ padding: "2px 6px" }}
+                            title="Edit tariff & PGA flags for this line"
+                            onClick={() => setEditingFlagsLineId(l.id)}
+                          >
+                            <Tags size={11} />
+                          </button>
+                        </div>
+                        {l.flags.includes("ADCVD") && (
+                          <input
+                            className="input input-sm mono"
+                            style={{ marginTop: 4 }}
+                            value={l.adcvdCaseNo || ""}
+                            onChange={(e) => updateLine(l.id, { adcvdCaseNo: e.target.value })}
+                            placeholder="AD/CVD Case #"
+                          />
+                        )}
                       </td>
                       <td style={{ whiteSpace: "nowrap" }}>
                         <button
@@ -691,6 +792,46 @@ export function EntryBuilderView({
           </div>
         )}
       </div>
+
+      {/* Inline Line Flag Editor Modal */}
+      {editingFlagsLine && (
+        <div
+          className="mask"
+          onClick={() => setEditingFlagsLineId(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit line flags"
+        >
+          <div className="modal modal-sm" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2>
+                Line #{editingFlagsLine.lineNo} Flags ({editingFlagsLine.htsCode || "HTS"})
+              </h2>
+            </div>
+            <FlagPicker
+              value={editingFlagsLine.flags}
+              onChange={(nextFlags) =>
+                updateLine(editingFlagsLine.id, {
+                  flags: nextFlags,
+                  additionalDutyPct: inferDefaultAdditionalDutyPct(
+                    nextFlags,
+                    editingFlagsLine.countryOfOrigin,
+                  ),
+                })
+              }
+            />
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setEditingFlagsLineId(null)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Panels: Checklist & Fee Breakdown */}
       <div className="grid-2">
