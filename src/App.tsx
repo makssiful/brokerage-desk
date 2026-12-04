@@ -19,16 +19,19 @@ import {
   Wrench,
 } from "lucide-react";
 import { AnimatePresence, motion, MotionConfig } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityView } from "./components/ActivityView";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CommandPalette, type PaletteHit } from "./components/CommandPalette";
-import { DataHubView } from "./components/DataHubView";
-import { EntryBuilderView } from "./components/EntryBuilderView";
 import { LookupView } from "./components/LookupView";
 import { RecordModal, type ModalState } from "./components/RecordModal";
-import { ShareModal } from "./components/ShareModal";
 import { AccountsView, HtsReferenceView, ImportersView } from "./components/TablesViews";
-import { ToolsView } from "./components/ToolsView";
+
+const ActivityView = lazy(() => import("./components/ActivityView").then((m) => ({ default: m.ActivityView })));
+const DataHubView = lazy(() => import("./components/DataHubView").then((m) => ({ default: m.DataHubView })));
+const EntryBuilderView = lazy(() =>
+  import("./components/EntryBuilderView").then((m) => ({ default: m.EntryBuilderView })),
+);
+const ShareModal = lazy(() => import("./components/ShareModal").then((m) => ({ default: m.ShareModal })));
+const ToolsView = lazy(() => import("./components/ToolsView").then((m) => ({ default: m.ToolsView })));
 import { resolveCbpFeeSchedule, toLocalIsoDate, type CbpFeeOverride } from "./domain/cbpFees";
 import { getRolePermissions, ROLE_LABELS, type WorkspaceRole } from "./domain/permissions";
 import {
@@ -547,85 +550,97 @@ export function App() {
     <MotionConfig reducedMotion="user">
     <div>
       <header className="topbar">
-        <div className="brand">
-          <div className="brand-mark">
-            <Anchor size={16} />
+        <a href="#main-content" className="skip-link">
+          Skip to main content
+        </a>
+        <div className="topbar-inner">
+          <div className="brand">
+            <div className="brand-mark">
+              <Anchor size={16} />
+            </div>
+            <div>
+              <h1>Brokerage Desk</h1>
+              <span className="brand-sub">NETCHB CUSTOMS HELPER · V2</span>
+            </div>
           </div>
-          <div>
-            <h1>Brokerage Desk</h1>
-            <span className="brand-sub">NETCHB CUSTOMS HELPER · V2</span>
+
+          <span className="tag mono">
+            <NumberFlow value={snapshot.accounts.length} /> accts ·{" "}
+            <NumberFlow value={snapshot.importers.length} /> importers ·{" "}
+            <NumberFlow value={snapshot.hts.length} /> HTS
+          </span>
+
+          <div className="search-wrap">
+            <label htmlFor="global-filter" className="sr-only">
+              Filter accounts, consignees, EIN, SKU, or HTS
+            </label>
+            <Search size={15} />
+            <input
+              id="global-filter"
+              className="search-input"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder="Filter tables (accounts, consignees, EIN, SKU, HTS)…"
+            />
+            <button
+              type="button"
+              className="kbd-hint"
+              onClick={() => setPaletteOpen(true)}
+              title="Open Quick Command Palette"
+            >
+              Ctrl+K
+            </button>
           </div>
-        </div>
 
-        <span className="tag mono">
-          <NumberFlow value={snapshot.accounts.length} /> accts ·{" "}
-          <NumberFlow value={snapshot.importers.length} /> importers ·{" "}
-          <NumberFlow value={snapshot.hts.length} /> HTS
-        </span>
-
-        <div className="search-wrap">
-          <Search size={15} />
-          <input
-            className="search-input"
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            placeholder="Filter tables (accounts, consignees, EIN, SKU, HTS)…"
-          />
-          <button
-            type="button"
-            className="kbd-hint"
-            onClick={() => setPaletteOpen(true)}
-            title="Open Quick Command Palette"
-          >
-            Ctrl+K
-          </button>
-        </div>
-
-        <div className="topbar-actions">
-          <button
-            type="button"
-            className={`btn btn-sm ${storageMode === "cloud" ? "btn-primary" : "btn-ghost"}`}
-            onClick={() => setShareOpen(true)}
-            title="Share workspace, manage Viewer/Contributor/Editor roles, or connect Supabase live sync"
-          >
-            {storageMode === "cloud" ? <Cloud size={14} /> : isSupabaseConfigured ? <Share2 size={14} /> : <HardDrive size={14} />}
-            {storageMode === "cloud" && activeWorkspace
-              ? `${activeWorkspace.name} · ${ROLE_LABELS[activeRole]}`
-              : "Share"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            title="Toggle light / dark theme"
-          >
-            {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
+          <div className="topbar-actions">
+            <button
+              type="button"
+              className={`btn btn-sm ${storageMode === "cloud" ? "btn-primary" : "btn-ghost"}`}
+              onClick={() => setShareOpen(true)}
+              title="Share workspace, manage Viewer/Contributor/Editor roles, or connect Supabase live sync"
+            >
+              {storageMode === "cloud" ? <Cloud size={14} /> : isSupabaseConfigured ? <Share2 size={14} /> : <HardDrive size={14} />}
+              {storageMode === "cloud" && activeWorkspace
+                ? `${activeWorkspace.name} · ${ROLE_LABELS[activeRole]}`
+                : "Share"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+              aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              title="Toggle light / dark theme"
+            >
+              {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+            </button>
+          </div>
         </div>
       </header>
 
       <nav className="tabs" aria-label="Workspace navigation">
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`tab-btn ${tab === item.id ? "active" : ""}`}
-            onClick={() => setTab(item.id)}
-          >
-            {item.icon} {item.label}
-            {item.badge}
-            {tab === item.id && (
-              <motion.span
-                layoutId="active-tab-bar"
-                className="tab-indicator"
-                transition={{ type: "spring", stiffness: 520, damping: 38 }}
-              />
-            )}
-          </button>
-        ))}
+        <div className="tabs-inner">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`tab-btn ${tab === item.id ? "active" : ""}`}
+              onClick={() => setTab(item.id)}
+            >
+              {item.icon} {item.label}
+              {item.badge}
+              {tab === item.id && (
+                <motion.span
+                  layoutId="active-tab-bar"
+                  className="tab-indicator"
+                  transition={{ type: "spring", stiffness: 520, damping: 38 }}
+                />
+              )}
+            </button>
+          ))}
+        </div>
       </nav>
 
-      <main className="main">
+      <main id="main-content" className="main">
         {!permissions.canEdit && (
           <div className="banner info">
             <Eye size={16} style={{ flexShrink: 0, marginTop: 1 }} />
@@ -654,13 +669,19 @@ export function App() {
           </div>
         ) : (
           <AnimatePresence mode="wait">
-          <motion.div
+          <motion.section
             key={tab}
+            aria-label={`Brokerage Desk — ${tab}`}
             initial={{ opacity: 0, y: 5 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -3 }}
             transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
           >
+            <Suspense
+              fallback={
+                <div className="skeleton-table" aria-label="Loading view" aria-busy="true" />
+              }
+            >
             {tab === "lookup" && (
               <LookupView
                 accounts={snapshot.accounts}
@@ -840,7 +861,8 @@ export function App() {
                 onNotify={notify}
               />
             )}
-          </motion.div>
+            </Suspense>
+          </motion.section>
           </AnimatePresence>
         )}
       </main>
@@ -895,29 +917,33 @@ export function App() {
         }}
       />
 
-      <ShareModal
-        open={shareOpen}
-        onClose={() => setShareOpen(false)}
-        client={supabase}
-        user={cloudUser}
-        mode={storageMode}
-        workspaces={workspaces}
-        activeWorkspace={activeWorkspace}
-        onSelectWorkspace={(ws) => {
-          setActiveWorkspace(ws);
-          setStorageMode("cloud");
-          setSelectedImporterId("");
-          notify(`Switched to shared workspace "${ws.name}" (${ROLE_LABELS[ws.role]}).`);
-        }}
-        onUseLocal={() => {
-          setStorageMode("local");
-          setSelectedImporterId("");
-          setShareOpen(false);
-        }}
-        onRefreshWorkspaces={refreshCloudWorkspaces}
-        onUploadLocalToCloud={handleUploadLocalToCloud}
-        onNotify={notify}
-      />
+      {shareOpen && (
+        <Suspense fallback={null}>
+          <ShareModal
+            open={shareOpen}
+            onClose={() => setShareOpen(false)}
+            client={supabase}
+            user={cloudUser}
+            mode={storageMode}
+            workspaces={workspaces}
+            activeWorkspace={activeWorkspace}
+            onSelectWorkspace={(ws) => {
+              setActiveWorkspace(ws);
+              setStorageMode("cloud");
+              setSelectedImporterId("");
+              notify(`Switched to shared workspace "${ws.name}" (${ROLE_LABELS[ws.role]}).`);
+            }}
+            onUseLocal={() => {
+              setStorageMode("local");
+              setSelectedImporterId("");
+              setShareOpen(false);
+            }}
+            onRefreshWorkspaces={refreshCloudWorkspaces}
+            onUploadLocalToCloud={handleUploadLocalToCloud}
+            onNotify={notify}
+          />
+        </Suspense>
+      )}
 
       {/* Safe relational delete modal */}
       <AnimatePresence>

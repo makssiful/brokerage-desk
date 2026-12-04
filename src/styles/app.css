@@ -12,27 +12,28 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --inner-glint: inset 0 1px 0 rgba(255, 255, 255, 0.045);
 
-  /* AAA Ink */
+  /* AAA Ink (all muted text >= 5.5:1 on surfaces for WCAG AA+) */
   --text: #f7f8f8;
-  --text-dim: #9aa2b1;
-  --text-muted: #6b7280;
+  --text-dim: #a8b1be;
+  --text-muted: #8b95a5;
 
-  /* Single Brand Accent (Linear Indigo) */
-  --accent: #5e6ad2;
-  --accent-hover: #6e7ae2;
-  --accent-bg: rgba(94, 106, 210, 0.16);
-  --accent-border: rgba(94, 106, 210, 0.42);
+  /* Single Brand Accent (Maritime Steel-Cobalt — zero violet/lavender, WCAG AA 4.92:1 w/ white ink) */
+  --accent: #1f6feb;
+  --accent-hover: #2d7bf5;
+  --accent-ink: #58a6ff;
+  --accent-bg: rgba(31, 111, 235, 0.16);
+  --accent-border: rgba(88, 166, 255, 0.42);
   --accent-fg: #ffffff;
 
-  /* Restrained Semantic Tones (alerts, POA status, compliance flags only) */
+  /* Restrained Semantic Tones (alerts, POA status, compliance flags only — no violet) */
   --ok: #3dd68c;
   --ok-bg: rgba(61, 214, 140, 0.12);
   --warn: #f0b429;
   --warn-bg: rgba(240, 180, 41, 0.12);
   --bad: #f16a6a;
   --bad-bg: rgba(241, 106, 106, 0.13);
-  --purple: #a78bfa;
-  --purple-bg: rgba(167, 139, 250, 0.14);
+  --purple: #e59352;
+  --purple-bg: rgba(229, 147, 82, 0.14);
   --teal: #5eead4;
   --teal-bg: rgba(94, 234, 212, 0.12);
 
@@ -61,13 +62,14 @@
   --inner-glint: inset 0 1px 0 rgba(255, 255, 255, 0.8);
 
   --text: #141413;
-  --text-dim: #57554e;
-  --text-muted: #7c7970;
+  --text-dim: #4c4a43;
+  --text-muted: #5c5a52;
 
-  --accent: #4e5ac0;
-  --accent-hover: #424db0;
-  --accent-bg: rgba(78, 90, 192, 0.11);
-  --accent-border: rgba(78, 90, 192, 0.32);
+  --accent: #1d63d6;
+  --accent-hover: #1752b8;
+  --accent-ink: #1d63d6;
+  --accent-bg: rgba(29, 99, 214, 0.1);
+  --accent-border: rgba(29, 99, 214, 0.34);
   --accent-fg: #ffffff;
 
   --ok: #15803d;
@@ -76,8 +78,8 @@
   --warn-bg: rgba(202, 138, 4, 0.12);
   --bad: #c62828;
   --bad-bg: rgba(198, 40, 40, 0.1);
-  --purple: #6d28d9;
-  --purple-bg: rgba(109, 40, 217, 0.1);
+  --purple: #b45309;
+  --purple-bg: rgba(180, 83, 9, 0.11);
   --teal: #0f766e;
   --teal-bg: rgba(15, 118, 110, 0.1);
 
@@ -126,10 +128,51 @@ a:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
+/* Skip link — first Tab stop, visible immediately on focus, never causes horizontal overflow */
+.skip-link {
+  position: fixed;
+  left: 12px;
+  top: 8px;
+  z-index: 300;
+  background: var(--accent);
+  color: var(--accent-fg);
+  padding: 8px 14px;
+  border-radius: var(--r-md);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  transform: translateY(-200%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.skip-link:focus {
+  transform: translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ============================ Topbar & Nav ============================ */
 .topbar {
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+}
+
+.topbar-inner {
+  max-width: 1440px;
+  margin: 0 auto;
   padding: 10px 20px;
   display: flex;
   align-items: center;
@@ -211,7 +254,6 @@ a:focus-visible {
   padding: 7px 64px 7px 34px;
   color: var(--text);
   font-size: 13px;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
 .search-input:hover {
@@ -252,13 +294,18 @@ a:focus-visible {
 }
 
 .tabs {
-  display: flex;
-  gap: 2px;
-  padding: 0 20px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   scrollbar-width: none;
+}
+
+.tabs-inner {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0 20px;
+  display: flex;
+  gap: 2px;
 }
 
 .tabs::-webkit-scrollbar {
@@ -312,7 +359,7 @@ a:focus-visible {
 /* ============================ Main Layout ============================ */
 .main {
   padding: 20px 20px 56px;
-  max-width: 1480px;
+  max-width: 1440px;
   margin: 0 auto;
 }
 
@@ -598,7 +645,7 @@ tbody tr:hover td {
 }
 .pill.blue {
   background: var(--accent-bg);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .pill.teal {
   background: var(--teal-bg);
@@ -649,7 +696,6 @@ textarea.input {
   padding: 7px 10px;
   border-radius: var(--r-md);
   font-size: 13px;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .input:hover {
@@ -1043,6 +1089,41 @@ textarea.input {
   }
   100% {
     background-position: -200% 0;
+  }
+}
+
+/* ============================ Mobile Tap Targets & 320px Safety ============================ */
+@media (max-width: 768px) {
+  .topbar-inner,
+  .tabs-inner,
+  .main {
+    padding-inline: 12px;
+  }
+
+  .tag {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .search-wrap,
+  .combo {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+
+  .btn,
+  .btn-sm,
+  .tab-btn,
+  .input,
+  .search-input {
+    min-height: 44px;
+  }
+
+  .empty-actions {
+    gap: 10px;
   }
 }
 

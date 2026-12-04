@@ -219,6 +219,9 @@ export function LookupView({
     <div>
       <div className="toolbar">
         <div className="combo">
+          <label htmlFor="consignee-picker" className="sr-only">
+            Select a consignee by name, EIN, or forwarder
+          </label>
           <div style={{ position: "relative" }}>
             <Search
               size={15}
@@ -226,6 +229,7 @@ export function LookupView({
               style={{ position: "absolute", left: 10, top: 10, pointerEvents: "none" }}
             />
             <input
+              id="consignee-picker"
               className="input"
               style={{ paddingLeft: 32 }}
               value={openList ? pickerText : selectedImporter ? selectedImporter.consigneeName : pickerText}
