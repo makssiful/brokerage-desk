@@ -1,3 +1,5 @@
+import { useAutoAnimate } from "@formkit/auto-animate/react";
+import NumberFlow from "@number-flow/react";
 import {
   AlertCircle,
   BookmarkPlus,
@@ -9,6 +11,7 @@ import {
   Tags,
   Trash2,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { resolveCbpFeeSchedule, toLocalIsoDate, type CbpFeeOverride } from "../domain/cbpFees";
 import { exportNetChbCsv, parseInvoiceAndMatchPrecedent } from "../domain/parsers";
@@ -67,6 +70,9 @@ export function EntryBuilderView({
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [precedentPick, setPrecedentPick] = useState("");
   const [editingFlagsLineId, setEditingFlagsLineId] = useState<string | null>(null);
+  const [exportFlash, setExportFlash] = useState(false);
+  const [linesBodyRef] = useAutoAnimate<HTMLTableSectionElement>();
+  const [checklistRef] = useAutoAnimate<HTMLDivElement>();
 
   // Reset checklist checkmarks when switching consignees so old checks don't bleed across entries
   useEffect(() => {
@@ -233,6 +239,8 @@ export function EntryBuilderView({
       .replace(/[^a-zA-Z0-9_-]+/g, "_")
       .slice(0, 32);
     downloadText(`netchb-${ref}-${new Date().toISOString().slice(0, 10)}.csv`, csv);
+    setExportFlash(true);
+    setTimeout(() => setExportFlash(false), 260);
     onNotify("Exported NetCHB ABI-aligned line-item CSV.");
   };
 
@@ -273,8 +281,12 @@ export function EntryBuilderView({
             <button type="button" className="btn btn-ghost btn-sm" onClick={handleCopySummary}>
               <ClipboardCopy size={14} /> Copy Desk Summary
             </button>
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleExportCsv}>
-              <Download size={14} /> Export NetCHB CSV
+            <button
+              type="button"
+              className={`btn btn-primary btn-sm ${exportFlash ? "impact-flash" : ""}`}
+              onClick={handleExportCsv}
+            >
+              <Download size={14} /> Export NetCHB ABI CSV
             </button>
           </div>
         </div>
@@ -420,9 +432,16 @@ export function EntryBuilderView({
         </div>
       )}
 
-      {/* Optional Commercial Invoice Paste Helper */}
+      {/* Optional Commercial Invoice Paste Helper (Progressive Disclosure) */}
+      <AnimatePresence>
       {showPaste && (
-        <div className="card">
+        <motion.div
+          className="card"
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+        >
           <div className="card-header">
             <h3>Paste Commercial Invoice Lines (Excel TSV or CSV)</h3>
           </div>
@@ -445,8 +464,9 @@ export function EntryBuilderView({
               Clear
             </button>
           </div>
-        </div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       {/* Optional Stale CBP Fee Warning */}
       {feeSchedule.isStale && feeSchedule.staleReason && (
@@ -458,23 +478,28 @@ export function EntryBuilderView({
         </div>
       )}
 
-      {/* Live Metrics */}
+      {/* Live Metrics (NumberFlow rolling currency counters) */}
       <div className="stat-row">
         <div className="stat-box">
           <div className="stat-label">Entered Value</div>
-          <div className="stat-val num">${duties.totalEnteredValue.toLocaleString("en-US", { minimumFractionDigits: 2 })}</div>
+          <div className="stat-val num">
+            <NumberFlow value={duties.totalEnteredValue} format={{ style: "currency", currency: "USD" }} />
+          </div>
         </div>
         <div className="stat-box">
           <div className="stat-label">Est. Base + Addl Duty</div>
           <div className="stat-val num">
-            ${(duties.baseDuty + duties.additionalDuty).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+            <NumberFlow
+              value={duties.baseDuty + duties.additionalDuty}
+              format={{ style: "currency", currency: "USD" }}
+            />
           </div>
           <div className="hint">Supports %, ¢/kg, $/unit, SPI &amp; TIB</div>
         </div>
         <div className="stat-box">
           <div className="stat-label">MPF + HMF</div>
           <div className="stat-val num">
-            ${(duties.mpf + duties.hmf).toLocaleString("en-US", { minimumFractionDigits: 2 })}
+            <NumberFlow value={duties.mpf + duties.hmf} format={{ style: "currency", currency: "USD" }} />
           </div>
           <div className="hint" title={feeSchedule.citation}>
             MPF ${duties.mpf.toFixed(2)} · HMF ${duties.hmf.toFixed(2)} ({feeSchedule.isCustomOverride ? "Custom" : `FY${feeSchedule.fiscalYear}`})
@@ -483,14 +508,14 @@ export function EntryBuilderView({
         <div className="stat-box">
           <div className="stat-label">Total Est. CBP</div>
           <div className="stat-val num" style={{ color: "var(--accent)" }}>
-            ${duties.totalCbpEstimated.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+            <NumberFlow value={duties.totalCbpEstimated} format={{ style: "currency", currency: "USD" }} />
           </div>
           <div className="hint">{feeSchedule.citation}</div>
         </div>
         <div className="stat-box">
           <div className="stat-label">Est. Brokerage Fees</div>
           <div className="stat-val num" style={{ color: "var(--ok)" }}>
-            ${billing.totalBrokerageFees.toLocaleString("en-US", { minimumFractionDigits: 2 })}
+            <NumberFlow value={billing.totalBrokerageFees} format={{ style: "currency", currency: "USD" }} />
           </div>
         </div>
         <div className="stat-box">
@@ -564,7 +589,7 @@ export function EntryBuilderView({
                   <th></th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody ref={linesBodyRef}>
                 {worksheet.lines.map((l) => {
                   const lineIssues = issues.filter((i) => i.lineNo === l.lineNo);
                   const dutyWarns = duties.dutyWarnings.filter((w) => w.lineNo === l.lineNo);
@@ -630,7 +655,7 @@ export function EntryBuilderView({
                           </div>
                         )}
                       </td>
-                      <td style={{ minWidth: 135 }}>
+                      <td style={{ minWidth: 162 }}>
                         <div style={{ display: "flex", gap: 4 }}>
                           <input
                             className="input input-sm mono"
@@ -648,7 +673,7 @@ export function EntryBuilderView({
                             onChange={(e) =>
                               updateLine(l.id, { specialProgram: e.target.value.toUpperCase() })
                             }
-                            placeholder="SPI (S)"
+                            placeholder="SPI"
                             title="Special Program Indicator (e.g. S for USMCA, KR, AU)"
                           />
                         </div>
@@ -849,7 +874,8 @@ export function EntryBuilderView({
               Select a consignee and add HTS lines to auto-generate compliance &amp; billing checks.
             </div>
           ) : (
-            checklist.map((item) => {
+            <div ref={checklistRef}>
+            {checklist.map((item) => {
               const checked = Boolean(checkedIds[item.id]);
               return (
                 <label
@@ -867,7 +893,8 @@ export function EntryBuilderView({
                   <span>{item.text}</span>
                 </label>
               );
-            })
+            })}
+            </div>
           )}
         </div>
 

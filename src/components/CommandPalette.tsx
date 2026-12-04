@@ -1,4 +1,5 @@
 import { Search } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { normalizeHts } from "../domain/tariffs";
 import type { Account, HtsRecord, Importer } from "../domain/types";
@@ -102,15 +103,29 @@ export function CommandPalette({
     return out;
   }, [query, accounts, importers, hts]);
 
-  if (!open) return null;
-
   return (
-    <div className="mask" onClick={onClose} role="dialog" aria-modal="true" aria-label="Quick command lookup">
-      <div
-        className="modal modal-sm"
-        style={{ padding: 0, overflow: "hidden" }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          className="mask"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
+          onClick={onClose}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick command lookup"
+        >
+          <motion.div
+            className="modal modal-sm"
+            style={{ padding: 0, overflow: "hidden" }}
+            initial={{ opacity: 0, scale: 0.97, y: -10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.98, y: -6 }}
+            transition={{ duration: 0.17, ease: [0.22, 1, 0.36, 1] }}
+            onClick={(e) => e.stopPropagation()}
+          >
         <div
           style={{
             display: "flex",
@@ -182,7 +197,9 @@ export function CommandPalette({
             ))
           )}
         </div>
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

@@ -13,8 +13,11 @@
     "check:rates": "node scripts/check-cbp-usitc-updates.mjs"
   },
   "dependencies": {
+    "@formkit/auto-animate": "^0.11.0",
+    "@number-flow/react": "^0.6.2",
     "@supabase/supabase-js": "^2.120.0",
     "lucide-react": "^0.475.0",
+    "motion": "^14.14.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

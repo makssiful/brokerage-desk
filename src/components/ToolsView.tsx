@@ -77,7 +77,9 @@ export function ToolsView({
   const [driftResults, setDriftResults] = useState<HtsDriftResult[] | null>(null);
   const [driftRunning, setDriftRunning] = useState(false);
   const [driftProgress, setDriftProgress] = useState("");
+  const [driftPct, setDriftPct] = useState(0);
   const [driftError, setDriftError] = useState("");
+  const [midCopied, setMidCopied] = useState(false);
 
   // CBP Fee Override editor state
   const [editingFees, setEditingFees] = useState(false);
@@ -221,6 +223,7 @@ export function ToolsView({
   const runPrecedentDriftAudit = async () => {
     setDriftRunning(true);
     setDriftError("");
+    setDriftPct(8);
     setDriftProgress("Checking active USITC HTSUS release…");
     try {
       const rel = await fetchCurrentUsitcRelease().catch(() => null);
@@ -230,13 +233,16 @@ export function ToolsView({
       if (eligibleCount === 0) {
         setDriftResults([]);
         setDriftProgress("");
+        setDriftPct(0);
         onNotify("No 10-digit HTS precedent rows to audit yet.");
         return;
       }
 
       const results = await auditPrecedentAgainstUsitc(hts, (done, total) => {
+        setDriftPct(Math.max(12, Math.round((done / Math.max(1, total)) * 100)));
         setDriftProgress(`Auditing unique 10-digit HTS codes (${done}/${total})…`);
       });
+      setDriftPct(100);
       setDriftResults(results);
       const changed = results.filter((r) => r.status !== "EXACT_MATCH").length;
       onNotify(
@@ -284,6 +290,8 @@ export function ToolsView({
     if (!midResult.mid) return;
     try {
       await navigator.clipboard.writeText(midResult.mid);
+      setMidCopied(true);
+      setTimeout(() => setMidCopied(false), 1400);
       onNotify(`Copied MID ${midResult.mid} to clipboard.`);
     } catch {
       onNotify("Could not access clipboard.");
@@ -458,8 +466,13 @@ export function ToolsView({
                 </div>
               )}
             </div>
-            <button type="button" className="btn btn-primary btn-sm" onClick={copyMid} disabled={!midResult.mid}>
-              <ClipboardCopy size={14} /> Copy MID
+            <button
+              type="button"
+              className={`btn btn-primary btn-sm ${midCopied ? "impact-flash" : ""}`}
+              onClick={copyMid}
+              disabled={!midResult.mid}
+            >
+              <ClipboardCopy size={14} /> {midCopied ? "Copied MID" : "Copy MID"}
             </button>
           </div>
         </div>
@@ -611,7 +624,14 @@ export function ToolsView({
               {releaseInfo.releaseStart ? `(effective ${releaseInfo.releaseStart})` : ""}
             </div>
           )}
-          {driftProgress && <div className="banner info">{driftProgress}</div>}
+          {driftProgress && (
+            <div className="banner info" style={{ flexDirection: "column", gap: 6 }}>
+              <div>{driftProgress}</div>
+              <div className="progress-track">
+                <div className="progress-fill" style={{ width: `${driftPct}%` }} />
+              </div>
+            </div>
+          )}
           {driftError && <div className="banner warn">{driftError}</div>}
 
           {driftResults && (
@@ -700,7 +720,7 @@ export function ToolsView({
         {hygiene.length === 0 ? (
           <div className="empty">
             <ShieldCheck size={18} style={{ verticalAlign: "middle", marginRight: 6, color: "var(--ok)" }} />
-            All POAs, bonds, account links, CBP fees, and 10-digit HTS codes look clean.
+            0 compliance issues across {importers.length} {importers.length === 1 ? "consignee" : "consignees"} and {hts.length} HTS precedent {hts.length === 1 ? "line" : "lines"} (POAs, bonds, links, 10-digit HTS, COO, and CBP FY{feeSchedule.fiscalYear} fees checked).
           </div>
         ) : (
           <div className="table-wrap">

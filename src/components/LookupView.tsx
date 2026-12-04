@@ -1,3 +1,4 @@
+import { useAutoAnimate } from "@formkit/auto-animate/react";
 import {
   AlertTriangle,
   Check,
@@ -32,6 +33,8 @@ export function LookupView({
   onAddHtsToEntry,
   onCopyHts,
   onOpenTools,
+  onOpenImport,
+  onNewImporter,
 }: {
   accounts: Account[];
   importers: Importer[];
@@ -48,10 +51,14 @@ export function LookupView({
   onAddHtsToEntry: (htsRec: HtsRecord, importer: Importer) => void;
   onCopyHts: (code: string) => void;
   onOpenTools: () => void;
+  onOpenImport?: () => void;
+  onNewImporter?: () => void;
 }) {
   const [pickerText, setPickerText] = useState("");
   const [openList, setOpenList] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
   const [copiedId, setCopiedId] = useState("");
+  const [attentionBodyRef] = useAutoAnimate<HTMLTableSectionElement>();
 
   const selectedImporter = useMemo(
     () => importers.find((i) => i.id === selectedImporterId),
@@ -224,12 +231,31 @@ export function LookupView({
               value={openList ? pickerText : selectedImporter ? selectedImporter.consigneeName : pickerText}
               onFocus={() => {
                 setPickerText("");
+                setActiveIdx(0);
                 setOpenList(true);
               }}
-              onBlur={() => setTimeout(() => setOpenList(false), 160)}
+              onBlur={() => setTimeout(() => setOpenList(false), 180)}
               onChange={(e) => {
                 setPickerText(e.target.value);
+                setActiveIdx(0);
                 setOpenList(true);
+              }}
+              onKeyDown={(e) => {
+                if (!openList) return;
+                if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveIdx((i) => Math.min(filteredImporters.length - 1, i + 1));
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActiveIdx((i) => Math.max(0, i - 1));
+                } else if (e.key === "Enter" && filteredImporters[activeIdx]) {
+                  e.preventDefault();
+                  onSelectImporter(filteredImporters[activeIdx].id);
+                  setPickerText("");
+                  setOpenList(false);
+                } else if (e.key === "Escape") {
+                  setOpenList(false);
+                }
               }}
               placeholder="Search & pick a consignee by name, EIN, or forwarder…"
             />
@@ -241,7 +267,7 @@ export function LookupView({
                   No matching consignees
                 </div>
               ) : (
-                filteredImporters.map((imp) => {
+                filteredImporters.map((imp, idx) => {
                   const accts = imp.accountIds
                     .map((id) => accounts.find((a) => a.id === id)?.accountName)
                     .filter(Boolean)
@@ -251,7 +277,8 @@ export function LookupView({
                     <button
                       key={imp.id}
                       type="button"
-                      className={`combo-item ${imp.id === selectedImporterId ? "active" : ""}`}
+                      className={`combo-item ${idx === activeIdx || imp.id === selectedImporterId ? "active" : ""}`}
+                      onMouseEnter={() => setActiveIdx(idx)}
                       onMouseDown={() => {
                         onSelectImporter(imp.id);
                         setPickerText("");
@@ -328,7 +355,7 @@ export function LookupView({
                       <th></th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <tbody ref={attentionBodyRef}>
                     {needsAttention.map((item) => (
                       <tr key={item.id}>
                         <td>
@@ -353,11 +380,29 @@ export function LookupView({
 
           <div className="card empty">
             {importers.length === 0 ? (
-              <>No consignees yet. Load demo rows on the <b>Import / Export</b> tab or add a POA importer.</>
+              <div>
+                <div>No consignees on file yet. Import your spreadsheet or load synthetic demo rows to explore.</div>
+                <div className="empty-actions">
+                  {onOpenImport && (
+                    <button type="button" className="btn btn-primary btn-sm" onClick={onOpenImport}>
+                      Open Import / Demo Data
+                    </button>
+                  )}
+                  {canEdit && onNewImporter && (
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={onNewImporter}>
+                      <Plus size={13} /> New POA Importer
+                    </button>
+                  )}
+                </div>
+              </div>
             ) : (
               <>
                 Select a consignee above (or press <span className="mono">Ctrl+K</span>) to open their brokerage dossier.
-                {needsAttention.length === 0 && " All POAs and bonds are current beyond 60 days."}
+                {needsAttention.length === 0 && (
+                  <div className="hint" style={{ marginTop: 6 }}>
+                    0 expiry alerts across {importers.length} {importers.length === 1 ? "consignee" : "consignees"} checked (60-day POA &amp; bond window).
+                  </div>
+                )}
               </>
             )}
           </div>
@@ -528,7 +573,7 @@ export function LookupView({
                     STANDING DOC REQUIREMENTS
                   </div>
                   {selectedImporter.standingDocRequirements.map((d, i) => (
-                    <span key={i} className="pill teal">{d}</span>
+                    <span key={i} className="pill teal pill-wrap">{d}</span>
                   ))}
                 </div>
               )}
@@ -604,7 +649,7 @@ export function LookupView({
                         <td className="mono">
                           <button
                             type="button"
-                            className="copy-code-btn mono"
+                            className={`copy-code-btn mono ${copiedId === h.id ? "impact-flash" : ""}`}
                             title="Click to copy HTS code"
                             onClick={() => handleCopy(h.id, h.htsCode)}
                           >

@@ -521,7 +521,7 @@ export function HtsReferenceView({
                       <td className="mono">
                         <button
                           type="button"
-                          className="copy-code-btn mono"
+                          className={`copy-code-btn mono ${copiedId === h.id ? "impact-flash" : ""}`}
                           title="Click to copy HTS code"
                           onClick={() => handleCopy(h.id, h.htsCode)}
                         >

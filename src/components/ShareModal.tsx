@@ -12,6 +12,7 @@ import {
   UserPlus,
   X,
 } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import {
   canAssignRole,
@@ -102,8 +103,6 @@ export function ShareModal({
     }
   }, [open, mode, activeWorkspace, loadMembers]);
 
-  if (!open) return null;
-
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!client) return;
@@ -188,8 +187,28 @@ export function ShareModal({
   };
 
   return (
-    <div className="mask" onClick={onClose} role="dialog" aria-modal="true" aria-label="Share & Cloud Sync">
-      <div className="modal" style={{ maxWidth: 680 }} onClick={(e) => e.stopPropagation()}>
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          className="mask"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
+          onClick={onClose}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Share & Cloud Sync"
+        >
+          <motion.div
+            className="modal"
+            style={{ maxWidth: 680 }}
+            initial={{ opacity: 0, scale: 0.97, y: -8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.98, y: -4 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            onClick={(e) => e.stopPropagation()}
+          >
         <div className="modal-header">
           <h2 style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Share2 size={17} /> Share &amp; Live Cloud Sync
@@ -557,7 +576,9 @@ export function ShareModal({
             )}
           </div>
         )}
-      </div>
-    </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

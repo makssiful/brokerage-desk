@@ -1,3 +1,4 @@
+import NumberFlow from "@number-flow/react";
 import type { User } from "@supabase/supabase-js";
 import {
   Anchor,
@@ -17,6 +18,7 @@ import {
   Users,
   Wrench,
 } from "lucide-react";
+import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityView } from "./components/ActivityView";
 import { CommandPalette, type PaletteHit } from "./components/CommandPalette";
@@ -109,6 +111,7 @@ export function App() {
   const [cascadeDeleteHts, setCascadeDeleteHts] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [toastPaused, setToastPaused] = useState(false);
   const [theme, setTheme] = useState<"dark" | "light">(() =>
     localStorage.getItem("bd_theme") === "light" ? "light" : "dark",
   );
@@ -129,15 +132,17 @@ export function App() {
   const permissions = useMemo(() => getRolePermissions(activeRole), [activeRole]);
 
   const notify = useCallback((message: string, undoToken?: DeleteUndoToken) => {
+    setToastPaused(false);
     setToast({ message, undoToken });
   }, []);
 
+  // Coyote time: pausing Undo toast timer while broker hovers to click Undo
   useEffect(() => {
-    if (!toast) return;
+    if (!toast || toastPaused) return;
     const ms = toast.undoToken ? 10000 : 3800;
     const t = setTimeout(() => setToast(null), ms);
     return () => clearTimeout(t);
-  }, [toast]);
+  }, [toast, toastPaused]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -512,7 +517,34 @@ export function App() {
     );
   };
 
+  const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode; badge?: React.ReactNode }> = [
+    { id: "lookup", label: "Lookup", icon: <Search size={14} /> },
+    {
+      id: "entry",
+      label: "NetCHB Entry",
+      icon: <FileSpreadsheet size={14} />,
+      badge:
+        worksheet.lines.length > 0 ? (
+          <span className="pill blue" style={{ margin: 0 }}>
+            {worksheet.lines.length}
+          </span>
+        ) : undefined,
+    },
+    { id: "accounts", label: "Accounts", icon: <Building2 size={14} /> },
+    { id: "importers", label: "POA Importers", icon: <Users size={14} /> },
+    { id: "hts", label: "HTS Reference", icon: <BookOpen size={14} /> },
+    {
+      id: "tools",
+      label: "Broker Tools",
+      icon: <Wrench size={14} />,
+      badge: hygieneCount > 0 ? <span className="tab-badge">{hygieneCount}</span> : undefined,
+    },
+    { id: "activity", label: "Activity", icon: <History size={14} /> },
+    { id: "data", label: "Import / Export", icon: <Database size={14} /> },
+  ];
+
   return (
+    <MotionConfig reducedMotion="user">
     <div>
       <header className="topbar">
         <div className="brand">
@@ -521,12 +553,14 @@ export function App() {
           </div>
           <div>
             <h1>Brokerage Desk</h1>
-            <span className="brand-sub">NetCHB Customs Helper · v2</span>
+            <span className="brand-sub">NETCHB CUSTOMS HELPER · V2</span>
           </div>
         </div>
 
         <span className="tag mono">
-          {snapshot.accounts.length} accts · {snapshot.importers.length} importers · {snapshot.hts.length} HTS
+          <NumberFlow value={snapshot.accounts.length} /> accts ·{" "}
+          <NumberFlow value={snapshot.importers.length} /> importers ·{" "}
+          <NumberFlow value={snapshot.hts.length} /> HTS
         </span>
 
         <div className="search-wrap">
@@ -571,32 +605,24 @@ export function App() {
       </header>
 
       <nav className="tabs" aria-label="Workspace navigation">
-        <button type="button" className={`tab-btn ${tab === "lookup" ? "active" : ""}`} onClick={() => setTab("lookup")}>
-          <Search size={14} /> Lookup
-        </button>
-        <button type="button" className={`tab-btn ${tab === "entry" ? "active" : ""}`} onClick={() => setTab("entry")}>
-          <FileSpreadsheet size={14} /> NetCHB Entry
-          {worksheet.lines.length > 0 && <span className="pill blue" style={{ margin: 0 }}>{worksheet.lines.length}</span>}
-        </button>
-        <button type="button" className={`tab-btn ${tab === "accounts" ? "active" : ""}`} onClick={() => setTab("accounts")}>
-          <Building2 size={14} /> Accounts
-        </button>
-        <button type="button" className={`tab-btn ${tab === "importers" ? "active" : ""}`} onClick={() => setTab("importers")}>
-          <Users size={14} /> POA Importers
-        </button>
-        <button type="button" className={`tab-btn ${tab === "hts" ? "active" : ""}`} onClick={() => setTab("hts")}>
-          <BookOpen size={14} /> HTS Reference
-        </button>
-        <button type="button" className={`tab-btn ${tab === "tools" ? "active" : ""}`} onClick={() => setTab("tools")}>
-          <Wrench size={14} /> Broker Tools
-          {hygieneCount > 0 && <span className="tab-badge">{hygieneCount}</span>}
-        </button>
-        <button type="button" className={`tab-btn ${tab === "activity" ? "active" : ""}`} onClick={() => setTab("activity")}>
-          <History size={14} /> Activity
-        </button>
-        <button type="button" className={`tab-btn ${tab === "data" ? "active" : ""}`} onClick={() => setTab("data")}>
-          <Database size={14} /> Import / Export
-        </button>
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`tab-btn ${tab === item.id ? "active" : ""}`}
+            onClick={() => setTab(item.id)}
+          >
+            {item.icon} {item.label}
+            {item.badge}
+            {tab === item.id && (
+              <motion.span
+                layoutId="active-tab-bar"
+                className="tab-indicator"
+                transition={{ type: "spring", stiffness: 520, damping: 38 }}
+              />
+            )}
+          </button>
+        ))}
       </nav>
 
       <main className="main">
@@ -617,9 +643,24 @@ export function App() {
             </div>
           </div>
         ) : !ready ? (
-          <div className="empty">Loading Brokerage Desk…</div>
+          <div aria-label="Loading workspace" aria-busy="true">
+            <div className="skeleton-grid">
+              <div className="skeleton-box" />
+              <div className="skeleton-box" />
+              <div className="skeleton-box" />
+              <div className="skeleton-box" />
+            </div>
+            <div className="skeleton-table" />
+          </div>
         ) : (
-          <>
+          <AnimatePresence mode="wait">
+          <motion.div
+            key={tab}
+            initial={{ opacity: 0, y: 5 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -3 }}
+            transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+          >
             {tab === "lookup" && (
               <LookupView
                 accounts={snapshot.accounts}
@@ -637,6 +678,8 @@ export function App() {
                 onAddHtsToEntry={handleAddHtsToEntry}
                 onCopyHts={handleCopyHts}
                 onOpenTools={() => setTab("tools")}
+                onOpenImport={() => setTab("data")}
+                onNewImporter={() => setModal({ kind: "importer" })}
               />
             )}
 
@@ -797,7 +840,8 @@ export function App() {
                 onNotify={notify}
               />
             )}
-          </>
+          </motion.div>
+          </AnimatePresence>
         )}
       </main>
 
@@ -876,9 +920,26 @@ export function App() {
       />
 
       {/* Safe relational delete modal */}
+      <AnimatePresence>
       {deletePrompt && (
-        <div className="mask" onClick={() => setDeletePrompt(null)} role="dialog" aria-modal="true">
-          <div className="modal modal-sm" onClick={(e) => e.stopPropagation()}>
+        <motion.div
+          className="mask"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
+          onClick={() => setDeletePrompt(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <motion.div
+            className="modal modal-sm"
+            initial={{ opacity: 0, scale: 0.96, y: -8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.97, y: -4 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="modal-header">
               <h2>Confirm Delete</h2>
             </div>
@@ -943,9 +1004,10 @@ export function App() {
                 Delete
               </button>
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       )}
+      </AnimatePresence>
 
       <CommandPalette
         open={paletteOpen}
@@ -956,16 +1018,31 @@ export function App() {
         onSelect={handlePaletteSelect}
       />
 
+      <AnimatePresence>
       {toast && (
-        <div className="toast" role="status">
+        <motion.div
+          key={toast.message}
+          className="toast"
+          role="status"
+          initial={{ opacity: 0, y: 14, scale: 0.97 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 8, scale: 0.97 }}
+          transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+          onMouseEnter={() => setToastPaused(true)}
+          onMouseLeave={() => setToastPaused(false)}
+          style={{ ["--toast-ms" as string]: `${toast.undoToken ? 10000 : 3800}ms` }}
+        >
           <span>{toast.message}</span>
           {toast.undoToken && permissions.canEdit && (
             <button type="button" className="btn btn-primary btn-sm" onClick={handleUndoDelete}>
               <RotateCcw size={12} /> Undo
             </button>
           )}
-        </div>
+          <span className="toast-progress" aria-hidden="true" />
+        </motion.div>
       )}
+      </AnimatePresence>
     </div>
+    </MotionConfig>
   );
 }

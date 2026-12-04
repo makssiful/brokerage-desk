@@ -1,4 +1,6 @@
+import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { Plus, Trash2, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { formatHts, validateImporterNo } from "../domain/tariffs";
 import {
@@ -28,13 +30,14 @@ function ContactsEditor({
   contacts: Contact[];
   onChange: (next: Contact[]) => void;
 }) {
+  const [listRef] = useAutoAnimate<HTMLDivElement>();
   const addRow = () => onChange([...contacts, { name: "", role: "", email: "", phone: "" }]);
   const updateRow = (idx: number, patch: Partial<Contact>) =>
     onChange(contacts.map((c, i) => (i === idx ? { ...c, ...patch } : c)));
   const removeRow = (idx: number) => onChange(contacts.filter((_, i) => i !== idx));
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+    <div ref={listRef} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       {contacts.map((c, idx) => (
         <div
           key={idx}
@@ -216,8 +219,6 @@ export function RecordModal({
     }
   }, [modal, importers]);
 
-  if (!modal) return null;
-
   const splitSemicolonOrLines = (raw: string) =>
     raw
       .split(/[;\n]+/)
@@ -236,6 +237,7 @@ export function RecordModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!modal) return;
     setError("");
     setSaving(true);
     try {
@@ -344,16 +346,37 @@ export function RecordModal({
     }
   };
 
-  const title =
-    modal.kind === "account"
+  const title = !modal
+    ? ""
+    : modal.kind === "account"
       ? `${modal.record ? "Edit" : "New"} Account`
       : modal.kind === "importer"
         ? `${modal.record ? "Edit" : "New"} POA Importer / Consignee`
         : `${modal.record ? "Edit" : "New"} HTS Classification Precedent`;
 
   return (
-    <div className="mask" onClick={onClose} role="dialog" aria-modal="true" aria-label={title}>
-      <form className="modal" onSubmit={handleSubmit} onClick={(e) => e.stopPropagation()}>
+    <AnimatePresence>
+      {modal && (
+        <motion.div
+          className="mask"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14 }}
+          onClick={onClose}
+          role="dialog"
+          aria-modal="true"
+          aria-label={title}
+        >
+          <motion.form
+            className="modal"
+            initial={{ opacity: 0, scale: 0.97, y: -8 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.98, y: -4 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            onSubmit={handleSubmit}
+            onClick={(e) => e.stopPropagation()}
+          >
         <div className="modal-header">
           <h2>{title}</h2>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close">
@@ -778,7 +801,9 @@ export function RecordModal({
             {saving ? "Saving…" : "Save"}
           </button>
         </div>
-      </form>
-    </div>
+          </motion.form>
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
